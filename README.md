@@ -24,7 +24,7 @@ UIE HTTP API
 IntelligenceResponse
 ```
 
-The same engine can serve CueScene, Dr. Pranali Dental, and future domain applications.
+The same engine can serve CueScene, Oralyn Dental, and future domain applications.
 
 ## Live providers
 
@@ -129,7 +129,7 @@ Browser/computer-control adapters can implement the same runtime boundary later 
 ### CueScene
 Uses UIE for global research, evidence, provenance, and intelligence orchestration before its video-generation pipeline.
 
-### Dr. Pranali Dental
+### Oralyn Dental
 Uses UIE contracts for patient intelligence, clinical research, treatment research, product intelligence, supplier intelligence, practice intelligence, and referral intelligence. Clinical decisions remain under clinician control.
 
 ## Development
