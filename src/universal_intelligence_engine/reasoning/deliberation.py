@@ -281,7 +281,12 @@ class UIEReasoningCoordinator:
                       provider: ReasoningProvider, *, storage=None) -> IntelligenceResponse:
         """Async reasoning entry point; graph and episodic I/O use StorageEngine only."""
         from ..db.storage_engine import StorageEngine
-        engine = storage or StorageEngine.from_env()
+        from ..db.connection import project_schema_for_path
+        project_id = request.context.get("_uie_project", "default")
+        if not isinstance(project_id, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", project_id):
+            project_id = "default"
+        schema = project_schema_for_path(f".data/projects/{project_id}/claim_memory.sqlite3")
+        engine = storage or StorageEngine.from_env(schema=schema)
         owns = storage is None
         if owns:
             await engine.connect()

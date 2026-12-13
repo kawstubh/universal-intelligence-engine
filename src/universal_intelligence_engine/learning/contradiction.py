@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+from ..db.connection import connect_db
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -123,7 +124,7 @@ class ContradictionEngine:
                 conn.execute("ALTER TABLE contradiction_log ADD COLUMN detail_tag TEXT NOT NULL DEFAULT 'polarity_conflict'")
 
     def _connect(self):
-        conn = sqlite3.connect(self.db_path, timeout=15)
+        conn = connect_db(self.db_path, timeout=15)
         conn.row_factory = sqlite3.Row
         return conn
 

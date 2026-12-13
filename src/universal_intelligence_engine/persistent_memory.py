@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import sqlite3
+from .db.connection import connect_db
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,7 +32,7 @@ class PersistentMemoryEngine:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn = connect_db(self.db_path, timeout=10)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
