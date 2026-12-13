@@ -91,14 +91,21 @@ async def initialize_public_demo_storage() -> None:
         raise RuntimeError("UIE_DATABASE_URL is required for the public demo rate limiter")
     storage = StorageEngine(url=database_url)
     await storage.connect()
-    await storage.execute(
-        """CREATE TABLE IF NOT EXISTS uie_public_demo_rate_limits (
-            bucket_key TEXT NOT NULL,
-            window_start BIGINT NOT NULL,
-            hits INTEGER NOT NULL,
-            PRIMARY KEY (bucket_key, window_start)
-        )"""
-    )
+    if storage.dialect == "postgresql":
+        # The Neon production schema/table are provisioned by a reviewed DB
+        # migration; the runtime role has access only to this isolated schema.
+        await storage.fetchone(
+            "SELECT 1 FROM uie_demo.uie_public_demo_rate_limits LIMIT 1"
+        )
+    else:
+        await storage.execute(
+            """CREATE TABLE IF NOT EXISTS uie_public_demo_rate_limits (
+                bucket_key TEXT NOT NULL,
+                window_start BIGINT NOT NULL,
+                hits INTEGER NOT NULL,
+                PRIMARY KEY (bucket_key, window_start)
+            )"""
+        )
     _storage = storage
 
 async def close_public_demo_storage() -> None:
@@ -124,17 +131,22 @@ async def _consume_rate_limit(ip: str) -> None:
     now = int(time.time())
     window = now - (now % 3600)
     key = _bucket_key(ip)
+    table = (
+        "uie_demo.uie_public_demo_rate_limits"
+        if _storage.dialect == "postgresql"
+        else "uie_public_demo_rate_limits"
+    )
     row = await _storage.fetchone(
-        """INSERT INTO uie_public_demo_rate_limits (bucket_key, window_start, hits)
-           VALUES (?, ?, 1)
-           ON CONFLICT (bucket_key, window_start)
-           DO UPDATE SET hits = uie_public_demo_rate_limits.hits + 1
-           RETURNING hits""",
+        f"""INSERT INTO {table} (bucket_key, window_start, hits)
+            VALUES (?, ?, 1)
+            ON CONFLICT (bucket_key, window_start)
+            DO UPDATE SET hits = {table}.hits + 1
+            RETURNING hits""",
         (key, window),
     )
     if now % 3600 < 60:
         await _storage.execute(
-            "DELETE FROM uie_public_demo_rate_limits WHERE window_start < ?",
+            f"DELETE FROM {table} WHERE window_start < ?",
             (window - 48 * 3600,),
         )
     limit = max(1, min(int(os.getenv("PUBLIC_UIE_DEMO_HOURLY_LIMIT", "12")), 60))
