@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import json
+import asyncio
 
-import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -21,17 +20,17 @@ def test_redaction_removes_identifiers_recursively():
     assert safe["chart"] == [{"tooth_fdi": "36", "status": "caries"}]
 
 
-@pytest.mark.asyncio
-async def test_missing_key_fails_closed(monkeypatch):
+def test_missing_key_fails_closed(monkeypatch):
     monkeypatch.delenv("SARVAM_API_KEY", raising=False)
-    with pytest.raises(HTTPException) as error:
-        await sarvam_adapter.generate_sarvam_completion("patient_summary", "Summarize", {})
-    assert error.value.status_code == 503
-    assert error.value.detail["code"] == "SARVAM_NOT_CONFIGURED"
+    async def run():
+        with pytest.raises(HTTPException) as error:
+            await sarvam_adapter.generate_sarvam_completion("patient_summary", "Summarize", {})
+        assert error.value.status_code == 503
+        assert error.value.detail["code"] == "SARVAM_NOT_CONFIGURED"
+    asyncio.run(run())
 
 
-@pytest.mark.asyncio
-async def test_success_uses_server_key_and_redacted_context(monkeypatch):
+def test_success_uses_server_key_and_redacted_context(monkeypatch):
     monkeypatch.setenv("SARVAM_API_KEY", "test-only-key")
     monkeypatch.setenv("DENTAL_SARVAM_MODEL", "sarvam-105b")
     captured = {}
@@ -53,12 +52,14 @@ async def test_success_uses_server_key_and_redacted_context(monkeypatch):
             return FakeResponse()
 
     monkeypatch.setattr(sarvam_adapter.httpx, "AsyncClient", FakeClient)
-    answer = await sarvam_adapter.generate_sarvam_completion(
-        "patient_summary",
-        "Summarize only supported facts",
-        {"patient_id": "p-1", "patient": {"name": "Hidden", "age": 40}},
-    )
-    assert answer == "Clinician review summary"
+    async def run():
+        answer = await sarvam_adapter.generate_sarvam_completion(
+            "patient_summary",
+            "Summarize only supported facts",
+            {"patient_id": "p-1", "patient": {"name": "Hidden", "age": 40}},
+        )
+        assert answer == "Clinician review summary"
+    asyncio.run(run())
     assert captured["headers"]["api-subscription-key"] == "test-only-key"
     prompt = captured["payload"]["messages"][1]["content"]
     assert "Hidden" not in prompt
@@ -66,8 +67,7 @@ async def test_success_uses_server_key_and_redacted_context(monkeypatch):
     assert '"age": 40' in prompt
 
 
-@pytest.mark.asyncio
-async def test_provider_auth_failure_is_sanitized(monkeypatch):
+def test_provider_auth_failure_is_sanitized(monkeypatch):
     monkeypatch.setenv("SARVAM_API_KEY", "test-only-key")
 
     class FakeResponse:
@@ -79,7 +79,9 @@ async def test_provider_auth_failure_is_sanitized(monkeypatch):
         async def post(self, *args, **kwargs): return FakeResponse()
 
     monkeypatch.setattr(sarvam_adapter.httpx, "AsyncClient", FakeClient)
-    with pytest.raises(HTTPException) as error:
-        await sarvam_adapter.generate_sarvam_completion("patient_summary", "Summarize", {})
-    assert error.value.status_code == 503
-    assert error.value.detail["code"] == "SARVAM_PROVIDER_ERROR"
+    async def run():
+        with pytest.raises(HTTPException) as error:
+            await sarvam_adapter.generate_sarvam_completion("patient_summary", "Summarize", {})
+        assert error.value.status_code == 503
+        assert error.value.detail["code"] == "SARVAM_PROVIDER_ERROR"
+    asyncio.run(run())
