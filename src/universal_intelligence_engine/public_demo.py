@@ -84,6 +84,8 @@ async def initialize_public_demo_storage() -> None:
         return
     if not (os.getenv("TURNSTILE_SECRET_KEY") or "").strip() or not (os.getenv("TURNSTILE_SITE_KEY") or "").strip():
         raise RuntimeError("Cloudflare Turnstile site and secret keys are required before enabling the public demo")
+    if not (os.getenv("PUBLIC_UIE_DEMO_RATE_LIMIT_SECRET") or "").strip():
+        raise RuntimeError("PUBLIC_UIE_DEMO_RATE_LIMIT_SECRET is required before enabling the public demo")
     database_url = (os.getenv("UIE_DATABASE_URL") or "").strip()
     if not database_url:
         raise RuntimeError("UIE_DATABASE_URL is required for the public demo rate limiter")
@@ -111,7 +113,7 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 def _bucket_key(ip: str) -> str:
-    pepper = (os.getenv("PUBLIC_UIE_DEMO_RATE_LIMIT_SECRET") or os.getenv("UIE_API_KEY") or "").strip()
+    pepper = (os.getenv("PUBLIC_UIE_DEMO_RATE_LIMIT_SECRET") or "").strip()
     if not pepper:
         raise HTTPException(status_code=503, detail={"code": "DEMO_RATE_LIMIT_NOT_CONFIGURED"})
     return hmac.new(pepper.encode(), ip.encode(), hashlib.sha256).hexdigest()
@@ -130,6 +132,11 @@ async def _consume_rate_limit(ip: str) -> None:
            RETURNING hits""",
         (key, window),
     )
+    if now % 3600 < 60:
+        await _storage.execute(
+            "DELETE FROM uie_public_demo_rate_limits WHERE window_start < ?",
+            (window - 48 * 3600,),
+        )
     limit = max(1, min(int(os.getenv("PUBLIC_UIE_DEMO_HOURLY_LIMIT", "12")), 60))
     if row is None or int(row["hits"]) > limit:
         raise HTTPException(status_code=429, detail={"code": "DEMO_RATE_LIMITED", "message": "Demo limit reached. Please try again later."})
