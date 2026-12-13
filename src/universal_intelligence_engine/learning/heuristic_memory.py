@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from ..db.connection import connect_db
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,7 +35,7 @@ class HeuristicMemory:
                 payload_json TEXT NOT NULL, prev_hash TEXT NOT NULL, record_hash TEXT NOT NULL, created_at TEXT NOT NULL)""")
 
     def _connect(self):
-        conn = sqlite3.connect(self.db_path, timeout=15)
+        conn = connect_db(self.db_path, timeout=15)
         conn.row_factory = sqlite3.Row
         return conn
 

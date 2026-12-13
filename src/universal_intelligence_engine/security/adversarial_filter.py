@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+from ..db.connection import connect_db
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,7 +52,7 @@ def sanitize_untrusted_text(text: str, *, ledger_db_path: str | Path | None = No
     if flagged_patterns and ledger_db_path is not None:
         path = str(ledger_db_path)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(path, timeout=15) as conn:
+        with connect_db(path, timeout=15) as conn:
             conn.row_factory = sqlite3.Row
             ensure_integrity_ledger(conn)
             event = append_integrity_event(conn, "adversarial_payload", digest[:24], "FLAGGED",

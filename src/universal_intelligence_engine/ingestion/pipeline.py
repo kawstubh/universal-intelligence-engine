@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from ..db.connection import connect_db
 import xml.etree.ElementTree as ET
 from urllib.request import Request
 from pathlib import Path
@@ -54,7 +55,7 @@ class CrossDomainIngestionPipeline:
         self.seed_path = Path(seed_path) if seed_path else DEFAULT_SEEDS
 
     def _connect(self):
-        conn = sqlite3.connect(self.queue_path, timeout=15)
+        conn = connect_db(self.queue_path, timeout=15)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -155,11 +156,11 @@ class CrossDomainIngestionPipeline:
                 else:
                     placeholders = ",".join("?" for _ in safe_urls)
                     rows = conn.execute(
-                        f"SELECT url,category FROM ingestion_queue WHERE status='queued' AND url IN ({placeholders}) ORDER BY rowid LIMIT ?",
+                        f"SELECT url,category FROM ingestion_queue WHERE status='queued' AND url IN ({placeholders}) ORDER BY updated_at,url LIMIT ?",
                         (*safe_urls, limit),
                     ).fetchall()
             else:
-                rows = conn.execute("SELECT url,category FROM ingestion_queue WHERE status='queued' ORDER BY rowid LIMIT ?", (limit,)).fetchall()
+                rows = conn.execute("SELECT url,category FROM ingestion_queue WHERE status='queued' ORDER BY updated_at,url LIMIT ?", (limit,)).fetchall()
         results = []
         for row in rows:
             url = row["url"]

@@ -1,4 +1,4 @@
-﻿"""Reactive, bounded feedback controller for simulated UIE environments.
+"""Reactive, bounded feedback controller for simulated UIE environments.
 
 This controller only re-scores plans; it never actuates physical systems. Incoming
 observations are untrusted and all control decisions are auditable ledger events.
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from ..db.connection import connect_db
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -114,7 +115,7 @@ class AdaptiveEnvironmentController:
                   "actuation_permitted": False}
         if should_rescore and self.rescore is not None:
             self.rescore(result)
-        with sqlite3.connect(str(self.db_path), timeout=5) as conn:
+        with connect_db(str(self.db_path), timeout=5) as conn:
             conn.row_factory = sqlite3.Row
             ensure_integrity_ledger(conn)
             valid, error = verify_integrity_ledger(conn)

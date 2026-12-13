@@ -32,18 +32,26 @@ def _json_request(
     headers: dict[str, str] | None = None,
     payload: dict[str, Any] | None = None,
     timeout: float = 20.0,
+    max_bytes: int = 2_000_000,
 ) -> dict[str, Any]:
     body = None
     request_headers = {"Accept": "application/json", **(headers or {})}
     if payload is not None:
         body = json.dumps(payload).encode("utf-8")
+        if len(body) > 256_000:
+            raise RuntimeError("Provider request payload exceeds the configured limit")
         request_headers["Content-Type"] = "application/json"
     request = Request(url, data=body, headers=request_headers, method=method)
     try:
         with urlopen(request, timeout=timeout) as response:
-            raw = response.read().decode("utf-8")
-    except (HTTPError, URLError) as exc:
-        raise RuntimeError(f"Provider request failed: {exc}") from exc
+            raw_bytes = response.read(max_bytes + 1)
+            if len(raw_bytes) > max_bytes:
+                raise RuntimeError("Provider response exceeds the configured size limit")
+            raw = raw_bytes.decode("utf-8")
+    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(f"Provider request failed: {type(exc).__name__}") from exc
+    except UnicodeDecodeError as exc:
+        raise RuntimeError("Provider returned non-UTF-8 JSON") from exc
     try:
         value = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -87,7 +95,246 @@ class FreePublicKnowledgeProvider:
         if self._MEDICAL_TERMS.search(query):
             evidence.extend(self._search_europe_pmc(request, query))
         evidence.extend(self._search_wikipedia(request, query))
-        return evidence[: self.max_results]
+        # Academic discovery is useful across every product domain, but only run
+        # for explicit research intent so ordinary conversational queries are not
+        # flooded with paper abstracts.
+        if self._is_research_intent(query):
+            evidence.extend(self._search_openalex(request, query))
+        # Security/CVE research is read-only. Package-specific OSV lookups require
+        # structured package coordinates supplied by the caller; never guess them.
+        if self._is_security_intent(query):
+            evidence.extend(self._search_nvd(request, query))
+        evidence.extend(self._search_osv_packages(request))
+        # Stable de-duplication prevents repeated providers from crowding evidence.
+        source_buckets: dict[str, list[Evidence]] = {}
+        seen: set[str] = set()
+        for item in evidence:
+            identity = (item.url or f"{item.source}:{item.title}").casefold()
+            if identity in seen:
+                continue
+            seen.add(identity)
+            source_buckets.setdefault(item.source, []).append(item)
+        # Reserve one slot for each available source before filling remaining
+        # slots. This avoids a large local corpus hiding every live provider.
+        deduped: list[Evidence] = []
+        for bucket in source_buckets.values():
+            if bucket and len(deduped) < self.max_results:
+                deduped.append(bucket.pop(0))
+        for bucket in source_buckets.values():
+            for item in bucket:
+                if len(deduped) >= self.max_results:
+                    break
+                deduped.append(item)
+            if len(deduped) >= self.max_results:
+                break
+        return deduped
+
+    @staticmethod
+    def _is_research_intent(query: str) -> bool:
+        return bool(re.search(
+            r"\b(research|study|studies|paper|papers|evidence|scientific|academic|"
+            r"journal|publication|literature|systematic review|clinical trial|"
+            r"meta-analysis|meta analysis|what does research say)\b",
+            query, re.IGNORECASE,
+        ))
+
+    @staticmethod
+    def _is_security_intent(query: str) -> bool:
+        return bool(re.search(
+            r"\b(cve|vulnerabilit(?:y|ies)|security advisory|security patch|"
+            r"software flaw|known exploited|dependency audit)\b",
+            query, re.IGNORECASE,
+        ))
+
+    def _search_openalex(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
+        params: dict[str, Any] = {
+            "search": query[:300],
+            "per-page": min(self.max_results, 8),
+            "select": "id,doi,title,publication_date,publication_year,authorships,primary_location,open_access,cited_by_count,abstract_inverted_index",
+        }
+        api_key = os.getenv("OPENALEX_API_KEY")
+        if api_key:
+            params["api_key"] = api_key
+        url = "https://api.openalex.org/works?" + urlencode(params)
+        try:
+            data = _json_request(
+                url,
+                headers={"User-Agent": "UIE/0.6 (public scholarly discovery)"},
+                timeout=12,
+            )
+        except (RuntimeError, TypeError, ValueError):
+            return []
+        results = data.get("results", [])
+        if not isinstance(results, list):
+            return []
+        evidence: list[Evidence] = []
+        for item in results[: self.max_results]:
+            if not isinstance(item, dict) or not item.get("title"):
+                continue
+            abstract_index = item.get("abstract_inverted_index")
+            abstract = ""
+            if isinstance(abstract_index, dict):
+                words: list[tuple[int, str]] = []
+                for word, positions in abstract_index.items():
+                    if isinstance(positions, list):
+                        for position in positions:
+                            if isinstance(position, int) and 0 <= position < 100_000:
+                                words.append((position, str(word)))
+                words.sort(key=lambda part: part[0])
+                abstract = " ".join(word for _, word in words)[:5000]
+            doi = item.get("doi")
+            work_id = str(item.get("id") or "")
+            result_url = str(doi or work_id or "https://openalex.org")
+            if not result_url.startswith(("https://", "http://")):
+                result_url = "https://openalex.org/" + result_url
+            authorships = item.get("authorships") or []
+            author_names = [
+                str(author.get("author", {}).get("display_name"))
+                for author in authorships[:5]
+                if isinstance(author, dict) and isinstance(author.get("author"), dict)
+                and author.get("author", {}).get("display_name")
+            ]
+            evidence.append(Evidence(
+                source="openalex-public-api",
+                title=str(item["title"]),
+                retrieved_at=_utc_now(),
+                published_at=item.get("publication_date"),
+                content=abstract or (
+                    f"Scholarly work published in {item.get('publication_year') or 'an unspecified year'}. "
+                    f"Cited by {item.get('cited_by_count', 0)} works."
+                ),
+                url=result_url,
+                language=request.language or "en",
+                locale=request.locale,
+                confidence=0.72,
+                metadata={
+                    "provider": "openalex",
+                    "work_id": work_id,
+                    "publication_year": item.get("publication_year"),
+                    "cited_by_count": item.get("cited_by_count"),
+                    "open_access": (item.get("open_access") or {}).get("is_oa") if isinstance(item.get("open_access"), dict) else None,
+                    "authors": author_names,
+                    "evidence_status": "scholarly_metadata_not_fact_verification",
+                },
+            ))
+        return evidence
+
+    def _search_nvd(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
+        params = urlencode({"keywordSearch": query[:180], "resultsPerPage": min(self.max_results, 5), "noRejected": ""})
+        headers = {"User-Agent": "UIE/0.6 (read-only vulnerability intelligence)"}
+        api_key = os.getenv("NVD_API_KEY")
+        if api_key:
+            headers["apiKey"] = api_key
+        try:
+            data = _json_request(
+                "https://services.nvd.nist.gov/rest/json/cves/2.0?" + params,
+                headers=headers,
+                timeout=12,
+            )
+        except (RuntimeError, TypeError, ValueError):
+            return []
+        vulnerabilities = data.get("vulnerabilities", [])
+        if not isinstance(vulnerabilities, list):
+            return []
+        evidence: list[Evidence] = []
+        for wrapper in vulnerabilities[: min(self.max_results, 5)]:
+            cve = wrapper.get("cve", {}) if isinstance(wrapper, dict) else {}
+            descriptions = cve.get("descriptions", []) if isinstance(cve, dict) else []
+            description = next(
+                (str(entry.get("value")) for entry in descriptions
+                 if isinstance(entry, dict) and entry.get("lang") == "en" and entry.get("value")),
+                "",
+            )
+            cve_id = str(cve.get("id") or "") if isinstance(cve, dict) else ""
+            if not cve_id:
+                continue
+            evidence.append(Evidence(
+                source="nvd-cve-api",
+                title=cve_id,
+                retrieved_at=_utc_now(),
+                published_at=cve.get("published"),
+                content=description[:4000],
+                url=f"https://nvd.nist.gov/vuln/detail/{cve_id}",
+                language=request.language or "en",
+                locale=request.locale,
+                confidence=0.85,
+                metadata={
+                    "provider": "nvd",
+                    "last_modified": cve.get("lastModified"),
+                    "vulnerability_status": cve.get("vulnStatus"),
+                    "source_identifier": cve.get("sourceIdentifier"),
+                },
+            ))
+        return evidence
+
+    def _search_osv_packages(self, request: IntelligenceRequest) -> list[Evidence]:
+        raw_packages = request.context.get("packages") or request.constraints.get("packages") or []
+        if isinstance(raw_packages, dict):
+            raw_packages = [raw_packages]
+        if not isinstance(raw_packages, list):
+            return []
+        queries: list[dict[str, Any]] = []
+        for package in raw_packages[:10]:
+            if not isinstance(package, dict):
+                continue
+            name = str(package.get("name") or "").strip()
+            ecosystem = str(package.get("ecosystem") or "").strip()
+            version = str(package.get("version") or "").strip()
+            if not name or not ecosystem or not version:
+                continue
+            if len(name) > 200 or len(ecosystem) > 80 or len(version) > 100:
+                continue
+            queries.append({"package": {"name": name, "ecosystem": ecosystem}, "version": version})
+        if not queries:
+            return []
+        try:
+            data = _json_request(
+                "https://api.osv.dev/v1/querybatch",
+                method="POST",
+                payload={"queries": queries},
+                headers={"User-Agent": "UIE/0.6 (read-only dependency intelligence)"},
+                timeout=12,
+            )
+        except (RuntimeError, TypeError, ValueError):
+            return []
+        results = data.get("results", [])
+        if not isinstance(results, list):
+            return []
+        evidence: list[Evidence] = []
+        for idx, result in enumerate(results[: len(queries)]):
+            vulns = result.get("vulns", []) if isinstance(result, dict) else []
+            for vuln in vulns[:3]:
+                if not isinstance(vuln, dict) or not vuln.get("id"):
+                    continue
+                vuln_id = str(vuln["id"])
+                pkg = queries[idx]["package"]
+                evidence.append(Evidence(
+                    source="osv-public-api",
+                    title=f"{vuln_id}: {pkg['name']} {queries[idx]['version']}",
+                    retrieved_at=_utc_now(),
+                    # The batch endpoint's modified field is a revision timestamp,
+                    # not the vulnerability's original publication date.
+                    published_at=None,
+                    content=(
+                        f"OSV reports vulnerability {vuln_id} for {pkg['ecosystem']} package "
+                        f"{pkg['name']} version {queries[idx]['version']}. "
+                        "Retrieve the linked OSV record for affected ranges and remediation details."
+                    ),
+                    url=f"https://osv.dev/vulnerability/{vuln_id}",
+                    language=request.language or "en",
+                    locale=request.locale,
+                    confidence=0.86,
+                    metadata={
+                        "provider": "osv",
+                        "vulnerability_id": vuln_id,
+                        "package": pkg,
+                        "version": queries[idx]["version"],
+                        "modified": vuln.get("modified"),
+                    },
+                ))
+                if len(evidence) >= self.max_results:
+                    return evidence
+        return evidence
 
     def _search_wikipedia(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
         query = self.reflexion.prepare_query("wikipedia", query)

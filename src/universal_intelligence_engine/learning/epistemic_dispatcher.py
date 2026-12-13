@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from ..db.connection import connect_db
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,7 +45,7 @@ class EpistemicDiscoveryDispatcher:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_uie_discovery_entity ON uie_discovery_missions(entity_key, created_at)")
 
     def _connect(self):
-        conn = sqlite3.connect(self.db_path, timeout=15)
+        conn = connect_db(self.db_path, timeout=15)
         conn.row_factory = sqlite3.Row
         return conn
 

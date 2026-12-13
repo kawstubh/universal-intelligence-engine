@@ -11,6 +11,7 @@ import ipaddress
 import re
 import socket
 import sqlite3
+from .db.connection import connect_db
 import time
 from datetime import UTC, datetime
 from html.parser import HTMLParser
@@ -127,7 +128,7 @@ class PublicWebKnowledgeStore:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_web_docs_domain ON web_documents(source_domain)")
 
     def _connect(self):
-        conn = sqlite3.connect(self.db_path, timeout=15)
+        conn = connect_db(self.db_path, timeout=15)
         conn.row_factory = sqlite3.Row
         return conn
 

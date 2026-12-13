@@ -20,6 +20,7 @@ from .cognitive_memory import CognitiveMemoryEngine
 from .epistemic_dispatcher import EpistemicDiscoveryDispatcher
 from .temporal_resolver import TemporalResolver
 from ..ingestion.pipeline import CrossDomainIngestionPipeline
+from ..db.connection import project_schema_for_path
 from ..web_knowledge import PublicWebKnowledgeStore
 from ..security.provenance_crypto import append_integrity_event
 
@@ -154,7 +155,7 @@ class AutonomousLearner:
         from .graph_store import KnowledgeGraphStore
 
         own_storage = storage is None
-        engine = storage or StorageEngine.from_env()
+        engine = storage or StorageEngine.from_env(schema=project_schema_for_path(self.claim_memory.db_path))
         if own_storage:
             await engine.connect()
             await engine.initialize_schema()
