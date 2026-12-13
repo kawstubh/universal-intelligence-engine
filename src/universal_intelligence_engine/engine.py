@@ -36,7 +36,7 @@ class UniversalIntelligenceEngine:
         """Execute an external HTTP action through UIE hands and policy gates."""
         return self.runtime.execute_http(**kwargs)
 
-    def run(self, request: IntelligenceRequest) -> IntelligenceResponse:
+    def run(self, request: IntelligenceRequest, *, persist_memory: bool = True) -> IntelligenceResponse:
         # The planner is now part of every live request. Its graph is validated
         # before any provider is called; execution stages below map to the
         # engine-owned research/reason/verify pipeline. Consequential actions
@@ -64,7 +64,7 @@ class UniversalIntelligenceEngine:
         safe_context = dict(request.context)
         safe_context.pop("uie_reviewed_lessons", None)
         domain = safe_context.get("domain")
-        if self.lesson_memory is not None and isinstance(domain, str) and domain.strip():
+        if persist_memory and self.lesson_memory is not None and isinstance(domain, str) and domain.strip():
             recalled_lessons = self.lesson_memory.recall_lessons(
                 domain=domain, query=request.goal, require_validated_only=True, limit=5
             )
@@ -135,7 +135,7 @@ class UniversalIntelligenceEngine:
             elif step["id"] == "act":
                 step["status"] = "approval_required"
 
-        if self.learning_store is not None:
+        if persist_memory and self.learning_store is not None:
             evaluation_map = dict(evaluation or {})
             reward = float(evaluation_map.get("score", 0.0) or 0.0)
             self.learning_store.record({
@@ -189,6 +189,7 @@ class UniversalIntelligenceEngine:
         *,
         max_iterations: int = 3,
         target_confidence: float = 0.72,
+        persist_memory: bool = True,
     ) -> IntelligenceResponse:
         """Run a bounded observe→reason→verify→replan loop.
 
@@ -204,7 +205,7 @@ class UniversalIntelligenceEngine:
 
         for iteration in range(1, budget + 1):
             try:
-                result = self.run(current)
+                result = self.run(current, persist_memory=persist_memory)
             except Exception as exc:
                 trajectory.append({
                     "iteration": iteration,
@@ -272,4 +273,4 @@ class UniversalIntelligenceEngine:
                 constraints=request.constraints,
             )
 
-        return best or self.run(request)
+        return best or self.run(request, persist_memory=persist_memory)

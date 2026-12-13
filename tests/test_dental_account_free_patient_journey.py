@@ -1,3 +1,8 @@
+"""The shared UIE service must not expose Dental patient or booking APIs.
+
+Those application workflows belong to the separately authenticated Oralyn
+Dental API. The shared engine exposes only its own intelligence contracts.
+"""
 from __future__ import annotations
 
 import pytest
@@ -12,51 +17,36 @@ def client():
 
 
 @pytest.mark.parametrize(
-    ("method", "path", "expected_code"),
+    ("method", "path"),
     [
-        ("GET", "/v1/dental/patient/linked-records", "PATIENT_ACCOUNTS_DISABLED"),
-        ("POST", "/v1/dental/patient/link", "PATIENT_ACCOUNTS_DISABLED"),
-        ("GET", "/v1/dental/patient/appointments", "PATIENT_ACCOUNTS_DISABLED"),
-        ("POST", "/v1/dental/patient/appointments", "PATIENT_ACCOUNTS_DISABLED"),
-        ("GET", "/v1/dental/patient/chart", "PATIENT_ACCOUNTS_DISABLED"),
-        ("GET", "/v1/dental/patient/treatment-plans", "PATIENT_ACCOUNTS_DISABLED"),
-        ("GET", "/v1/dental/patient/invoices", "PATIENT_ACCOUNTS_DISABLED"),
-        ("GET", "/v1/dental/patient/receipts", "PATIENT_ACCOUNTS_DISABLED"),
-        ("GET", "/v1/dental/ai/patient/profile", "PATIENT_AI_DISABLED"),
-        ("GET", "/v1/dental/ai/patient/history", "PATIENT_AI_DISABLED"),
-        ("DELETE", "/v1/dental/ai/patient/history", "PATIENT_AI_DISABLED"),
-        ("POST", "/v1/dental/ai/patient/chat", "PATIENT_AI_DISABLED"),
-        ("POST", "/v1/dental/ai/patient/triage", "PATIENT_AI_DISABLED"),
-        ("POST", "/v1/dental/ai/patient/treatment-explanation", "PATIENT_AI_DISABLED"),
-        ("POST", "/v1/dental/ai/patient/aftercare", "PATIENT_AI_DISABLED"),
-        ("POST", "/v1/dental/ai/patient/device", "PATIENT_AI_DISABLED"),
-        ("POST", "/v1/dental/ai/patient/recall", "PATIENT_AI_DISABLED"),
-        ("POST", "/v1/dental/doctor/patients/synthetic-patient/invite", "PATIENT_INVITES_DISABLED"),
+        ("GET", "/v1/dental/patient/linked-records"),
+        ("POST", "/v1/dental/patient/link"),
+        ("GET", "/v1/dental/patient/appointments"),
+        ("POST", "/v1/dental/patient/appointments"),
+        ("GET", "/v1/dental/patient/chart"),
+        ("GET", "/v1/dental/patient/treatment-plans"),
+        ("GET", "/v1/dental/patient/invoices"),
+        ("GET", "/v1/dental/patient/receipts"),
+        ("GET", "/v1/dental/ai/patient/profile"),
+        ("GET", "/v1/dental/ai/patient/history"),
+        ("DELETE", "/v1/dental/ai/patient/history"),
+        ("POST", "/v1/dental/ai/patient/chat"),
+        ("POST", "/v1/dental/ai/patient/triage"),
+        ("POST", "/v1/dental/ai/patient/treatment-explanation"),
+        ("POST", "/v1/dental/ai/patient/aftercare"),
+        ("POST", "/v1/dental/ai/patient/device"),
+        ("POST", "/v1/dental/ai/patient/recall"),
+        ("POST", "/v1/dental/doctor/patients/synthetic-patient/invite"),
+        ("POST", "/v1/dental/public/appointments"),
     ],
 )
-def test_legacy_patient_account_and_invite_routes_are_disabled(
-    client: TestClient, method: str, path: str, expected_code: str
+def test_dental_application_routes_are_not_exposed_by_shared_uie(
+    client: TestClient, method: str, path: str
 ):
     response = client.request(method, path, json={})
-    expected_status = 404 if expected_code == "PATIENT_AI_DISABLED" else 410
-    assert response.status_code == expected_status, response.text
-    assert response.json()["detail"]["code"] == expected_code
-    assert response.headers["cache-control"] == "no-store, private"
+    assert response.status_code == 404, response.text
 
 
-def test_public_guest_booking_remains_account_free_and_unblocked(client: TestClient):
-    # Invalid empty input exercises request validation only; no appointment is created.
-    response = client.post("/v1/dental/public/appointments", json={})
-    assert response.status_code == 422
-    assert response.status_code not in {401, 403, 410}
-
-
-def test_disabled_patient_routes_are_not_advertised_in_openapi():
+def test_shared_uie_openapi_contains_no_dental_application_routes():
     paths = app.openapi()["paths"]
-    assert not any(path.startswith("/v1/dental/patient/") for path in paths)
-    assert not any(path.startswith("/v1/dental/ai/patient/") for path in paths)
-    assert not any(
-        path.startswith("/v1/dental/doctor/patients/") and path.endswith("/invite")
-        for path in paths
-    )
-    assert "/v1/dental/public/appointments" in paths
+    assert not any(path.startswith("/v1/dental/") for path in paths)
