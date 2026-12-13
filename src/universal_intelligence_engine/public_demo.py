@@ -82,6 +82,8 @@ async def initialize_public_demo_storage() -> None:
     global _storage
     if _storage is not None:
         return
+    if not (os.getenv("TURNSTILE_SECRET_KEY") or "").strip() or not (os.getenv("TURNSTILE_SITE_KEY") or "").strip():
+        raise RuntimeError("Cloudflare Turnstile site and secret keys are required before enabling the public demo")
     database_url = (os.getenv("UIE_DATABASE_URL") or "").strip()
     if not database_url:
         raise RuntimeError("UIE_DATABASE_URL is required for the public demo rate limiter")
@@ -159,6 +161,15 @@ def _verify_turnstile(token: str, remote_ip: str) -> bool:
 def _demo_enabled() -> bool:
     return os.getenv("PUBLIC_UIE_DEMO_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 
+@router.get("/v1/public/demo/config")
+async def public_demo_config():
+    if not _demo_enabled():
+        raise HTTPException(status_code=404, detail="Not found")
+    site_key = (os.getenv("TURNSTILE_SITE_KEY") or "").strip()
+    if not site_key:
+        raise HTTPException(status_code=503, detail={"code": "DEMO_SECURITY_NOT_CONFIGURED"})
+    return {"enabled": True, "turnstile_site_key": site_key}
+
 @router.get("/v1/public/demo/cases")
 async def public_demo_cases():
     if not _demo_enabled():
@@ -188,9 +199,9 @@ async def public_demo_chat(body: PublicDemoRequest, request: Request):
             },
         )
     ip = _client_ip(request)
-    await _consume_rate_limit(ip)
     if not _verify_turnstile(body.turnstile_token, ip):
         raise HTTPException(status_code=403, detail={"code": "TURNSTILE_VERIFICATION_FAILED", "message": "Security verification failed. Please try again."})
+    await _consume_rate_limit(ip)
 
     history_text = "\n".join(
         f"{turn.role}: {turn.content}" for turn in body.history
