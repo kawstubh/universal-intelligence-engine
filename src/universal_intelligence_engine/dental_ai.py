@@ -15,8 +15,8 @@ from pydantic import BaseModel, Field
 
 from .dental_auth import require_doctor
 from .dental_store import get_dental_store
-from .scano_adapter import get_scano_adapter
 from .sarvam_adapter import generate_sarvam_completion
+from .scano_adapter import get_scano_adapter
 
 router = APIRouter(prefix="/v1/dental/ai", tags=["dental-ai"])
 DISCLAIMER_DOCTOR = "AI suggestion only. A qualified doctor must verify the result. AI never writes clinical records automatically."
