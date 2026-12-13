@@ -531,6 +531,10 @@ async def run_dental_intelligence(
         "language": body.language,
         "locale": body.locale,
         "context": safe_context,
+        # Clinical requests must never enter UIE's general learning or lesson memory.
+        # The authenticated Doctor workflow may use clinical context for this response
+        # only; no patient-specific content is retained by shared-engine memory.
+        "persist_memory": False,
         "constraints": {
             "require_sources": True,
             "human_approval_required": True,
