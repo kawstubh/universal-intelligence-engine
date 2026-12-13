@@ -136,10 +136,12 @@ def _verify_turnstile(token: str, remote_ip: str) -> bool:
     secret = (os.getenv("TURNSTILE_SECRET_KEY") or "").strip()
     if not secret:
         return False
+    # remoteip is intentionally omitted: Render may terminate the client
+    # connection at a trusted reverse proxy, so request.client.host is not
+    # guaranteed to be the visitor's public address.
     payload = urllib.parse.urlencode({
         "secret": secret,
         "response": token,
-        "remoteip": remote_ip,
     }).encode()
     request = urllib.request.Request(
         "https://challenges.cloudflare.com/turnstile/v0/siteverify",
