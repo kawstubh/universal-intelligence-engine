@@ -1,6 +1,7 @@
 """Tests for the privacy boundary and public synthetic UIE demo."""
 from __future__ import annotations
 
+import asyncio
 import pytest
 from fastapi import HTTPException
 
@@ -37,9 +38,10 @@ def test_only_three_fixed_synthetic_cases_exist():
     assert set(_CASES) == {"gum-health", "tooth-sensitivity", "missing-tooth-options"}
     assert all("Fictional" in item["summary"] for item in _CASES.values())
 
-@pytest.mark.asyncio
-async def test_case_catalog_is_hidden_when_demo_disabled(monkeypatch):
+def test_case_catalog_is_hidden_when_demo_disabled(monkeypatch):
     monkeypatch.setenv("PUBLIC_UIE_DEMO_ENABLED", "false")
-    with pytest.raises(HTTPException) as exc:
+    async def call():
         await public_demo_cases()
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(call())
     assert exc.value.status_code == 404
