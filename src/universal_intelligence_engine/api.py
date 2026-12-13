@@ -7,6 +7,7 @@ import os
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from .contracts import IntelligenceRequest
@@ -19,6 +20,11 @@ from .sarvam import SarvamTokenFactoryReasoningProvider
 from .web_knowledge import PublicWebKnowledgeStore
 from .ingestion.pipeline import CrossDomainIngestionPipeline
 from .service import IntelligenceService
+from .public_demo import (
+    close_public_demo_storage,
+    initialize_public_demo_storage,
+    router as public_demo_router,
+)
 
 
 class IntelligenceRunBody(BaseModel):
@@ -30,6 +36,7 @@ class IntelligenceRunBody(BaseModel):
     autonomous: bool = False
     max_iterations: int = Field(default=3, ge=1, le=8)
     target_confidence: float = Field(default=0.72, ge=0.0, le=1.0)
+    persist_memory: bool = True
 
 
 class KnowledgeHarvestBody(BaseModel):
@@ -81,6 +88,31 @@ app = FastAPI(
 )
 service = build_service()
 _background_scheduler = None
+
+# Browser access is restricted to explicit Oralyn origins. Add preview origins
+# through UIE_CORS_ORIGINS; do not use wildcard origins or credentials.
+_cors_origins = {
+    "https://oralyn.co.in",
+    "https://www.oralyn.co.in",
+    *[item.strip() for item in os.getenv("UIE_CORS_ORIGINS", "").split(",") if item.strip()],
+}
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=sorted(_cors_origins),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
+)
+app.include_router(public_demo_router)
+
+@app.on_event("startup")
+async def start_public_demo_storage() -> None:
+    if os.getenv("PUBLIC_UIE_DEMO_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}:
+        await initialize_public_demo_storage()
+
+@app.on_event("shutdown")
+async def stop_public_demo_storage() -> None:
+    await close_public_demo_storage()
 
 
 @app.on_event("startup")
@@ -181,9 +213,10 @@ def run_intelligence(
                 request,
                 max_iterations=body.max_iterations,
                 target_confidence=body.target_confidence,
+                persist_memory=body.persist_memory,
             )
             if body.autonomous
-            else service.execute(request)
+            else service.execute(request, persist_memory=body.persist_memory)
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
