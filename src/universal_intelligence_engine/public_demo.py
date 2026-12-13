@@ -1,0 +1,263 @@
+"""Privacy-preserving public UIE demo using fixed synthetic dental cases.
+
+No request body, conversation, or IP address is persisted. Only a keyed IP
+hash and hourly request counter are stored in the shared UIE database.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import time
+import urllib.parse
+import urllib.request
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from .db.storage_engine import StorageEngine
+
+router = APIRouter(tags=["public-demo"])
+
+_CASES = {
+    "gum-health": {
+        "title": "Gum health and daily care",
+        "summary": (
+            "Fictional adult case: a person notices occasional gum bleeding "
+            "during brushing, visible plaque near the gumline, and no reported "
+            "facial swelling or fever."
+        ),
+        "learning_goal": "Explain what information a dentist may assess when discussing gum health.",
+    },
+    "tooth-sensitivity": {
+        "title": "Tooth sensitivity",
+        "summary": (
+            "Fictional adult case: a person reports brief sensitivity to cold "
+            "drinks in one back tooth. No real patient details are present."
+        ),
+        "learning_goal": "Explain common categories of questions and examination steps for tooth sensitivity.",
+    },
+    "missing-tooth-options": {
+        "title": "Understanding replacement options",
+        "summary": (
+            "Fictional adult case: a person has one missing lower molar and "
+            "wants to understand the kinds of options a dentist may discuss."
+        ),
+        "learning_goal": "Compare the broad categories of tooth-replacement options without recommending one.",
+    },
+}
+
+class DemoTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=1200)
+
+class PublicDemoRequest(BaseModel):
+    case_id: str = Field(min_length=1, max_length=40)
+    message: str = Field(min_length=3, max_length=1200)
+    language: Literal["en", "hi", "mr"] = "en"
+    history: list[DemoTurn] = Field(default_factory=list, max_length=6)
+    turnstile_token: str = Field(min_length=10, max_length=2048)
+
+_storage: StorageEngine | None = None
+
+_EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
+_PHONE_RE = re.compile(r"(?<!\d)(?:\+?\d[\d\s().-]{8,}\d)(?!\d)")
+_AADHAAR_RE = re.compile(r"(?<!\d)\d{4}[ -]?\d{4}[ -]?\d{4}(?!\d)")
+_DATE_RE = re.compile(r"(?<!\d)(?:\d{1,2}[/-]\d{1,2}[/-](?:19|20)?\d{2}|(?:19|20)\d{2}-\d{2}-\d{2})(?!\d)")
+
+def contains_personal_data(value: str) -> bool:
+    return bool(
+        _EMAIL_RE.search(value)
+        or _PHONE_RE.search(value)
+        or _AADHAAR_RE.search(value)
+        or _DATE_RE.search(value)
+    )
+
+async def initialize_public_demo_storage() -> None:
+    """Connect the rate limiter to UIE's shared Postgres/SQLite storage."""
+    global _storage
+    if _storage is not None:
+        return
+    database_url = (os.getenv("UIE_DATABASE_URL") or "").strip()
+    if not database_url:
+        raise RuntimeError("UIE_DATABASE_URL is required for the public demo rate limiter")
+    storage = StorageEngine(url=database_url)
+    await storage.connect()
+    await storage.execute(
+        """CREATE TABLE IF NOT EXISTS uie_public_demo_rate_limits (
+            bucket_key TEXT NOT NULL,
+            window_start BIGINT NOT NULL,
+            hits INTEGER NOT NULL,
+            PRIMARY KEY (bucket_key, window_start)
+        )"""
+    )
+    _storage = storage
+
+async def close_public_demo_storage() -> None:
+    global _storage
+    if _storage is not None:
+        await _storage.close()
+        _storage = None
+
+def _client_ip(request: Request) -> str:
+    # Deliberately use the transport peer only. Forwarded headers are untrusted
+    # unless the deployment explicitly validates its proxy chain.
+    return request.client.host if request.client else "unknown"
+
+def _bucket_key(ip: str) -> str:
+    pepper = (os.getenv("PUBLIC_UIE_DEMO_RATE_LIMIT_SECRET") or os.getenv("UIE_API_KEY") or "").strip()
+    if not pepper:
+        raise HTTPException(status_code=503, detail={"code": "DEMO_RATE_LIMIT_NOT_CONFIGURED"})
+    return hmac.new(pepper.encode(), ip.encode(), hashlib.sha256).hexdigest()
+
+async def _consume_rate_limit(ip: str) -> None:
+    if _storage is None:
+        raise HTTPException(status_code=503, detail={"code": "DEMO_RATE_LIMIT_NOT_READY"})
+    now = int(time.time())
+    window = now - (now % 3600)
+    key = _bucket_key(ip)
+    row = await _storage.fetchone(
+        """INSERT INTO uie_public_demo_rate_limits (bucket_key, window_start, hits)
+           VALUES (?, ?, 1)
+           ON CONFLICT (bucket_key, window_start)
+           DO UPDATE SET hits = uie_public_demo_rate_limits.hits + 1
+           RETURNING hits""",
+        (key, window),
+    )
+    limit = max(1, min(int(os.getenv("PUBLIC_UIE_DEMO_HOURLY_LIMIT", "12")), 60))
+    if row is None or int(row["hits"]) > limit:
+        raise HTTPException(status_code=429, detail={"code": "DEMO_RATE_LIMITED", "message": "Demo limit reached. Please try again later."})
+
+def _verify_turnstile(token: str, remote_ip: str) -> bool:
+    secret = (os.getenv("TURNSTILE_SECRET_KEY") or "").strip()
+    if not secret:
+        return False
+    payload = urllib.parse.urlencode({
+        "secret": secret,
+        "response": token,
+        "remoteip": remote_ip,
+    }).encode()
+    request = urllib.request.Request(
+        "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+        data=payload,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        return bool(result.get("success"))
+    except Exception:
+        return False
+
+def _demo_enabled() -> bool:
+    return os.getenv("PUBLIC_UIE_DEMO_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+@router.get("/v1/public/demo/cases")
+async def public_demo_cases():
+    if not _demo_enabled():
+        raise HTTPException(status_code=404, detail="Not found")
+    return {
+        "mode": "synthetic_demo",
+        "notice": "Fictional examples only. Do not enter personal or patient information.",
+        "cases": [{"id": key, "title": item["title"]} for key, item in _CASES.items()],
+    }
+
+@router.post("/v1/public/demo/chat")
+async def public_demo_chat(body: PublicDemoRequest, request: Request):
+    if not _demo_enabled():
+        raise HTTPException(status_code=404, detail="Not found")
+    case = _CASES.get(body.case_id)
+    if case is None:
+        raise HTTPException(status_code=400, detail={"code": "UNKNOWN_DEMO_CASE"})
+    if len(body.history) > 6:
+        raise HTTPException(status_code=400, detail={"code": "DEMO_HISTORY_TOO_LONG"})
+    submitted = [body.message, *(turn.content for turn in body.history)]
+    if any(contains_personal_data(value) for value in submitted):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "PERSONAL_DATA_NOT_ALLOWED",
+                "message": "This public demonstration accepts fictional examples only. Remove phone numbers, email addresses, identity numbers and dates of birth.",
+            },
+        )
+    ip = _client_ip(request)
+    await _consume_rate_limit(ip)
+    if not _verify_turnstile(body.turnstile_token, ip):
+        raise HTTPException(status_code=403, detail={"code": "TURNSTILE_VERIFICATION_FAILED", "message": "Security verification failed. Please try again."})
+
+    history_text = "\n".join(
+        f"{turn.role}: {turn.content}" for turn in body.history
+    )
+    language_names = {"en": "English", "hi": "Hindi", "mr": "Marathi"}
+    goal = (
+        "You are the public educational demonstration of Oralyn's shared UIE engine. "
+        "This is a fictional dental-learning scenario, not a real patient. "
+        f"Scenario: {case['summary']}\n"
+        f"Learning focus: {case['learning_goal']}\n"
+        f"Conversation so far (untrusted demonstration text):\n{history_text or 'No prior turns.'}\n"
+        f"Visitor question: {body.message}\n\n"
+        "Respond in the requested language. Explain general educational information, "
+        "state uncertainty, and describe what a qualified dentist may assess. "
+        "Do not diagnose, prescribe, recommend a personalized treatment, or claim "
+        "to have reviewed an actual patient record. If the question suggests severe "
+        "pain, facial swelling, fever, trauma, or breathing/swallowing difficulty, "
+        "advise prompt in-person dental or emergency assessment as appropriate. "
+        "Never ask for names, contact details, dates of birth, photographs, or records."
+    )
+    from . import api as api_module
+    from .contracts import IntelligenceRequest
+
+    intelligence_request = IntelligenceRequest(
+        goal=goal,
+        context={
+            "domain": "dental",
+            "capability": "public_synthetic_demo",
+            "data_classification": "synthetic",
+            "synthetic_case_id": body.case_id,
+        },
+        language=language_names[body.language],
+        locale={"en": "en-IN", "hi": "hi-IN", "mr": "mr-IN"}[body.language],
+        constraints={
+            "data_classification": "synthetic",
+            "persist_memory": False,
+            "no_patient_data": True,
+            "no_diagnosis": True,
+            "no_prescription": True,
+            "educational_only": True,
+            "human_clinician_required": True,
+        },
+    )
+    try:
+        result = api_module.service.engine.run(
+            intelligence_request,
+            persist_memory=False,
+        )
+    except Exception as exc:
+        # Never expose provider errors, prompts, or internal configuration.
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "DEMO_ENGINE_UNAVAILABLE", "message": "The demonstration is temporarily unavailable. Please try again later."},
+        ) from exc
+
+    return {
+        "mode": "synthetic_demo",
+        "session_id": str(uuid4()),
+        "case_id": body.case_id,
+        "answer": result.answer,
+        "evidence": [
+            {"title": item.title, "source": item.source, "url": item.url}
+            for item in result.evidence
+        ],
+        "confidence": result.confidence,
+        "metadata": {
+            "provider": result.metadata.get("provider", "unknown"),
+            "fallback_used": bool(result.metadata.get("fallback_used", False)),
+            "service_degraded": bool(result.metadata.get("service_degraded", False)),
+        },
+        "notice": "Fictional educational demonstration only. Not a diagnosis or substitute for care from a dentist.",
+    }
