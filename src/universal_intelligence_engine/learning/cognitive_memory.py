@@ -25,7 +25,7 @@ class CognitiveMemoryEngine:
     """Unify durable episodic, semantic, and procedural memory over a shared SQLite file."""
     def __init__(self, db_path: str | Path = ".data/claim_memory.sqlite3"):
         self.db_path = str(db_path)
-        self._async_storage_url = ":memory:" if self.db_path == ":memory:" else (os.getenv("UIE_DATABASE_URL") or "sqlite:///" + self.db_path)
+        self._async_storage_url = ":memory:" if self.db_path == ":memory:" else (os.getenv("UIE_MEMORY_DATABASE_URL") or os.getenv("UIE_DATABASE_URL") or "sqlite:///" + self.db_path)
         self._async_schema = project_schema_for_path(self.db_path)
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)

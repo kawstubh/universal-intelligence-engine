@@ -12,7 +12,7 @@ class StorageResult:
 class StorageEngine:
     def __init__(self, url: str | None = None, *, sqlite_path: str | None = None,
                  pool: Any = None, schema: str | None = None):
-        self.url = url or os.getenv('UIE_DATABASE_URL') or ('sqlite:///' + (sqlite_path or os.getenv('UIE_SQLITE_PATH', '.data/uie.sqlite3')))
+        self.url = url or os.getenv('UIE_MEMORY_DATABASE_URL') or os.getenv('UIE_DATABASE_URL') or ('sqlite:///' + (sqlite_path or os.getenv('UIE_SQLITE_PATH', '.data/uie.sqlite3')))
         self.schema = schema or os.getenv("UIE_PROJECT_SCHEMA", "uie_default")
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", self.schema):
             raise ValueError("PostgreSQL schema must be a safe lowercase identifier")
@@ -20,7 +20,7 @@ class StorageEngine:
         self._lock = asyncio.Lock()
         if self.url.startswith(('postgres://','postgresql://','postgresql+asyncpg://')): self.dialect='postgresql'
         elif self.url.startswith('sqlite:///') or self.url in (':memory:','sqlite:///:memory:'): self.dialect='sqlite'
-        else: raise ValueError('UIE_DATABASE_URL must use PostgreSQL or SQLite')
+        else: raise ValueError('UIE_MEMORY_DATABASE_URL/UIE_DATABASE_URL must use PostgreSQL or SQLite')
     @classmethod
     def from_env(cls, *, schema: str | None = None): return cls(schema=schema)
     def _sqlite_path(self):

@@ -1,4 +1,4 @@
-"""Real PostgreSQL integration tests. CI supplies UIE_DATABASE_URL and a postgres service."""
+"""Real PostgreSQL integration tests. CI supplies UIE_MEMORY_DATABASE_URL and a postgres service."""
 import asyncio
 import hashlib
 import json
@@ -10,7 +10,7 @@ import pytest
 from universal_intelligence_engine.db.storage_engine import StorageEngine
 from universal_intelligence_engine.security.provenance_crypto import canonical_json, GENESIS_HASH
 
-pytestmark = pytest.mark.skipif(not os.getenv("UIE_DATABASE_URL", "").startswith(("postgres://", "postgresql://", "postgresql+asyncpg://")),
+pytestmark = pytest.mark.skipif(not (os.getenv("UIE_MEMORY_DATABASE_URL") or os.getenv("UIE_DATABASE_URL", "")).startswith(("postgres://", "postgresql://", "postgresql+asyncpg://")),
                                 reason="requires live PostgreSQL service and UIE_DATABASE_URL")
 
 

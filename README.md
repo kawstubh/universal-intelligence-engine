@@ -43,13 +43,13 @@ No credentials are stored in source control.
 
 UIE is intended to be the shared intelligence layer for CueScene, Oralyn, Dr. Pranali Dental, VedicHeart, Saisha and future products. This cutover implements tenant-specific API service instances, credentials and persistence schemas. The MCP transport is intentionally not included in this Neon cutover; it requires a separate security review and release gate before an MCP endpoint is exposed.
 
-**Persistence status (local branch):** UIE has a shared SQLite/PostgreSQL storage adapter. When `UIE_DATABASE_URL` is set, synchronous repositories use Psycopg and async repositories use asyncpg; tenant paths map to separate PostgreSQL schemas (`uie_default`, `uie_cuescene`, `uie_oralyn`, `uie_dental`, `uie_vedicheart`, `uie_saisha`). Without the URL, local tests/development retain SQLite fallback. SQLite-only clinical lesson triggers are translated into PostgreSQL trigger functions that preserve the HMAC requirement.
+**Persistence architecture:** UIE uses a shared SQLite/PostgreSQL storage adapter. `UIE_MEMORY_DATABASE_URL` is the dedicated Neon write role for per-project cognitive memory; `UIE_DATABASE_URL` remains the restricted role for the public-demo rate limiter. Synchronous repositories use Psycopg and async repositories use asyncpg. Tenant paths map to separate PostgreSQL schemas (`uie_default`, `uie_cuescene`, `uie_oralyn`, `uie_dental`, `uie_vedicheart`, `uie_saisha`). Local development falls back to SQLite when neither URL is set. The CI-only `UIE_SYNC_STORAGE_BACKEND=sqlite` keeps legacy fixtures isolated while PostgreSQL integration tests exercise the async storage adapter. SQLite-only clinical lesson triggers are translated into PostgreSQL trigger functions that preserve the HMAC requirement.
 
-A dedicated Neon PostgreSQL project named `universal-intelligence-engine` is provisioned (project `delicate-dew-67743910`, database `uie`). A clean pre-migration baseline branch preserves the imported data: 8 heuristic rules, 42 memory-chain entries, 2 discovery missions, 68 reasoning episodes and 112 integrity-ledger entries. Source and backup files remain on disk; no SQLite source has been deleted. Integration testing is performed only on a disposable child branch of that baseline.
+A dedicated Neon PostgreSQL project named `universal-intelligence-engine` is provisioned (project `delicate-dew-67743910`, database `uie`). The `uie_memory_writer` role is scoped to the memory schema and has database-level schema-creation permission for project isolation; the public-demo limiter remains a separate restricted role. Source and backup files remain on disk; no SQLite source has been deleted. Integration testing is performed only on disposable child branches.
 
-**Deployment status:** these changes are local until reviewed and pushed. The live Render service has not yet been pointed to Neon or redeployed. Do not treat production as Neon-backed until a reviewed release is deployed with `UIE_DATABASE_URL` configured in Render. Keep the autonomous scheduler disabled until production backup/restore and end-to-end persistence tests are completed.
+**Release controls:** keep the autonomous scheduler disabled until production backup/restore and end-to-end persistence tests are completed. The public demo and Sarvam reasoning provider are independent of the persistent-memory role.
 
-The local PowerShell launcher reads `.env.neon.local` (git-ignored), sets `UIE_DATABASE_URL` only for that process tree, and starts the API without printing the connection string. It does not alter Render or other applications.
+The local PowerShell launcher reads `.env.neon.local` (git-ignored), sets `UIE_MEMORY_DATABASE_URL` and, when supplied, `UIE_DATABASE_URL` only for that process tree, and starts the API without printing connection strings. It does not alter Render or other applications.
 
 The portfolio MCP endpoint, per-project Codex configurations and external-tool security review remain separate follow-up work; this branch does not claim those components are shipped.
 ## HTTP API
@@ -72,7 +72,7 @@ Run locally against the dedicated Neon database (Windows PowerShell):
 .\tooling\run_uie_neon.ps1
 ```
 
-The launcher reads `.env.neon.local` (git-ignored), sets `UIE_DATABASE_URL` only for that process tree, and starts the API without printing the connection string. It does not alter Render or other applications.
+The launcher reads `.env.neon.local` (git-ignored), sets `UIE_MEMORY_DATABASE_URL` and optionally `UIE_DATABASE_URL` only for that process tree, and starts the API without printing connection strings. It does not alter Render or other applications.
 
 Health:
 
@@ -117,7 +117,9 @@ Copy `.env.example` and configure:
 - `OPENAI_API_KEY` (optional; native reasoning works without it)
 - `OPENAI_MODEL` (defaults to `gpt-6-luna`)
 - `UIE_MEMORY_PATH` (legacy/default tenant path)
-- `UIE_DATABASE_URL` (optional for local SQLite development; set to the dedicated Neon PostgreSQL URL for durable runtime persistence). Tenant schemas are derived from `UIE_DATA_ROOT/<project-slug>/`; do not set one shared schema for every product.
+- `UIE_MEMORY_DATABASE_URL` (dedicated Neon PostgreSQL role for durable cognitive memory and per-project schemas; falls back to `UIE_DATABASE_URL` for older deployments).
+- `UIE_DATABASE_URL` (restricted Neon role for the public-demo rate limiter; optional for local SQLite development).
+- `UIE_SYNC_STORAGE_BACKEND=sqlite` (CI-only override for legacy synchronous fixtures; leave unset in production). Tenant schemas are derived from `UIE_DATA_ROOT/<project-slug>/`; do not set one shared schema for every product.
 
 The API fails closed for intelligence requests when `UIE_API_KEY` is missing.
 

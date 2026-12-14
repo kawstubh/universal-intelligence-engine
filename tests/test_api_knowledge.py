@@ -97,6 +97,7 @@ def test_build_service_uses_project_scoped_reasoning_memory(tmp_path, monkeypatc
     from universal_intelligence_engine import api
 
     monkeypatch.delenv("UIE_DATABASE_URL", raising=False)
+    monkeypatch.delenv("UIE_MEMORY_DATABASE_URL", raising=False)
     monkeypatch.setenv("UIE_DATA_ROOT", str(tmp_path / "projects"))
     service = api.build_service("cuescene")
 
@@ -110,6 +111,7 @@ def test_default_and_product_services_have_separate_memory_paths(tmp_path, monke
     from universal_intelligence_engine import api
 
     monkeypatch.delenv("UIE_DATABASE_URL", raising=False)
+    monkeypatch.delenv("UIE_MEMORY_DATABASE_URL", raising=False)
     monkeypatch.setenv("UIE_DATA_ROOT", str(tmp_path / "projects"))
     default = api.build_service("default")
     oralyn = api.build_service("oralyn")

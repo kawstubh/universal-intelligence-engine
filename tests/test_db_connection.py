@@ -5,6 +5,7 @@ from universal_intelligence_engine.db.connection import (
     connect_db,
     project_schema_for_path,
 )
+from universal_intelligence_engine.db.storage_engine import StorageEngine
 
 
 def test_project_path_maps_to_isolated_schema():
@@ -17,6 +18,7 @@ def test_project_path_maps_to_isolated_schema():
 
 def test_sqlite_fallback_remains_available_without_postgres_url(tmp_path, monkeypatch):
     monkeypatch.delenv("UIE_DATABASE_URL", raising=False)
+    monkeypatch.delenv("UIE_MEMORY_DATABASE_URL", raising=False)
     monkeypatch.delenv("UIE_SYNC_STORAGE_BACKEND", raising=False)
     path = tmp_path / "local.sqlite3"
     with connect_db(path) as conn:
@@ -28,7 +30,8 @@ def test_sqlite_fallback_remains_available_without_postgres_url(tmp_path, monkey
 
 
 def test_sync_storage_can_use_local_sqlite_fixtures_during_postgres_integration(tmp_path, monkeypatch):
-    monkeypatch.setenv("UIE_DATABASE_URL", "postgresql://test:test@127.0.0.1:5432/test")
+    monkeypatch.setenv("UIE_DATABASE_URL", "postgresql://test:test@127.0.0.1:5432/demo")
+    monkeypatch.setenv("UIE_MEMORY_DATABASE_URL", "postgresql://test:test@127.0.0.1:5432/memory")
     monkeypatch.setenv("UIE_SYNC_STORAGE_BACKEND", "sqlite")
     path = tmp_path / "isolated-fixture.sqlite3"
     with connect_db(path) as conn:
@@ -37,6 +40,13 @@ def test_sync_storage_can_use_local_sqlite_fixtures_during_postgres_integration(
         conn.execute("INSERT INTO memory(id) VALUES(?)", ("fixture",))
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT id FROM memory").fetchone()[0] == "fixture"
+
+
+def test_storage_engine_prefers_dedicated_memory_database_url(monkeypatch):
+    monkeypatch.setenv("UIE_DATABASE_URL", "postgresql://demo-role/demo")
+    monkeypatch.setenv("UIE_MEMORY_DATABASE_URL", "postgresql://memory-role/memory")
+    engine = StorageEngine()
+    assert engine.url == "postgresql://memory-role/memory"
 
 
 class RecordingConnection:
