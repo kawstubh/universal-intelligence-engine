@@ -164,10 +164,20 @@ def connect_db(
     timeout: float = 15,
     isolation_level: str | None = "DEFERRED",
 ):
-    """Open SQLite in local/test mode or a tenant-schema PostgreSQL connection."""
+    """Open SQLite locally or a tenant-schema PostgreSQL connection.
+
+    UIE_SYNC_STORAGE_BACKEND=sqlite keeps legacy synchronous fixtures local while
+    the async StorageEngine can still exercise the configured PostgreSQL database.
+    Production leaves this unset so UIE_DATABASE_URL remains authoritative.
+    """
     path = str(db_path)
     database_url = os.getenv("UIE_DATABASE_URL", "").strip()
-    if not database_url or path == ":memory:":
+    sync_backend = os.getenv("UIE_SYNC_STORAGE_BACKEND", "").strip().lower()
+    if sync_backend not in {"", "sqlite", "postgresql"}:
+        raise ValueError("UIE_SYNC_STORAGE_BACKEND must be sqlite or postgresql")
+    if sync_backend == "postgresql" and not database_url:
+        raise RuntimeError("UIE_DATABASE_URL is required for PostgreSQL sync storage")
+    if sync_backend == "sqlite" or not database_url or path == ":memory:":
         return sqlite3.connect(path, timeout=timeout, isolation_level=isolation_level)
 
     try:

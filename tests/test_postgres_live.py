@@ -44,7 +44,10 @@ def test_live_postgres_schema_concurrency_upsert_advisory_lock_and_hash_chain():
                     await tx.execute("SELECT pg_advisory_xact_lock(hashtext(?))", ("uie-ledger-chain",))
                     head = await tx.fetchone("SELECT sequence_id,record_hash FROM uie_integrity_ledger ORDER BY sequence_id DESC LIMIT 1")
                     prev = head["record_hash"] if head else GENESIS_HASH
-                    seq = int(head["sequence_id"]) + 1 if head else 1
+                    allocated = await tx.fetchone(
+                        "SELECT nextval(pg_get_serial_sequence('uie_integrity_ledger','sequence_id')) AS sequence_id"
+                    )
+                    seq = int(allocated["sequence_id"])
                     payload = {"id": event_id}
                     canonical = {"sequence_id":seq,"entity_type":"test","entity_id":event_id,"event_type":"APPEND","payload":payload}
                     digest = hashlib.sha256(canonical_json(canonical).encode("utf-8") + prev.encode("ascii")).hexdigest()

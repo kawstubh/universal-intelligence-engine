@@ -35,6 +35,8 @@ jobs:
           --health-retries 5
     env:
       UIE_DATABASE_URL: postgresql://uie_test_user:uie_test_password@localhost:5432/uie_test_db
+      # Legacy synchronous fixtures stay local; async StorageEngine exercises real PostgreSQL.
+      UIE_SYNC_STORAGE_BACKEND: sqlite
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
