@@ -156,8 +156,16 @@ async def _consume_rate_limit(ip: str) -> None:
         raise HTTPException(status_code=429, detail={"code": "DEMO_RATE_LIMITED", "message": "Demo limit reached. Please try again later."})
 
 def _verify_turnstile(token: str, remote_ip: str) -> bool:
+    """Validate every submitted token directly with Cloudflare Siteverify.
+
+    Turnstile tokens are single-use. We deliberately do not cache successful
+    results, so a replay is sent to Siteverify again and must be rejected by
+    Cloudflare. Logs contain only the outcome/error codes, never the token,
+    secret, or visitor IP.
+    """
     secret = (os.getenv("TURNSTILE_SECRET_KEY") or "").strip()
     if not secret:
+        _logger.error("Turnstile verification unavailable: secret key is not configured")
         return False
     # remoteip is intentionally omitted: Render may terminate the client
     # connection at a trusted reverse proxy, so request.client.host is not
@@ -175,8 +183,20 @@ def _verify_turnstile(token: str, remote_ip: str) -> bool:
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
             result = json.loads(response.read().decode("utf-8"))
-        return bool(result.get("success"))
-    except Exception:
+        accepted = result.get("success") is True
+        error_codes = result.get("error-codes") or []
+        # Never log the submitted token, secret, or remote IP.
+        _logger.info(
+            "Turnstile verification %s; error_codes=%s",
+            "accepted" if accepted else "rejected",
+            ",".join(str(code) for code in error_codes) or "none",
+        )
+        return accepted
+    except Exception as exc:
+        _logger.warning(
+            "Turnstile verification failed closed; exception_type=%s",
+            type(exc).__name__,
+        )
         return False
 
 def _demo_enabled() -> bool:
