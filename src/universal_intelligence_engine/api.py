@@ -122,7 +122,20 @@ def _parse_cors_origins(raw: str | None) -> list[str]:
     return list(dict.fromkeys(origins))
 
 
-origins = _parse_cors_origins(os.getenv("DENTAL_CORS_ORIGINS"))
+def _configured_cors_origins() -> list[str]:
+    """Combine the primary portal allow-list with explicitly scoped extra origins."""
+    configured = [
+        value.strip()
+        for value in (
+            os.getenv("DENTAL_CORS_ORIGINS", ""),
+            os.getenv("DENTAL_CORS_ORIGINS_EXTRA", ""),
+        )
+        if value and value.strip()
+    ]
+    return _parse_cors_origins(",".join(configured))
+
+
+origins = _configured_cors_origins()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
