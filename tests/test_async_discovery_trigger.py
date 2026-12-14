@@ -40,7 +40,7 @@ def test_async_query_enqueues_sparse_evidence_once_and_audits_it(tmp_path):
     asyncio.run(run())
 
 
-@pytest.mark.skipif(not os.getenv("UIE_DATABASE_URL", "").startswith(("postgres://", "postgresql://", "postgresql+asyncpg://")), reason="requires live PostgreSQL CI service")
+@pytest.mark.skipif(not (os.getenv("UIE_MEMORY_DATABASE_URL") or os.getenv("UIE_DATABASE_URL", "")).startswith(("postgres://", "postgresql://", "postgresql+asyncpg://")), reason="requires live PostgreSQL CI service")
 def test_live_postgres_async_query_enqueues_and_suppresses_duplicates():
     async def run():
         storage = StorageEngine.from_env()

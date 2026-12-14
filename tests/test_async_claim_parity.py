@@ -49,7 +49,7 @@ def test_async_query_matches_legacy_claim_filtering_temporal_and_provenance(tmp_
     asyncio.run(run())
 
 
-@pytest.mark.skipif(not os.getenv('UIE_DATABASE_URL','').startswith(('postgres://','postgresql://','postgresql+asyncpg://')),reason='requires live PostgreSQL CI service')
+@pytest.mark.skipif(not (os.getenv('UIE_MEMORY_DATABASE_URL') or os.getenv('UIE_DATABASE_URL','')).startswith(('postgres://','postgresql://','postgresql+asyncpg://')),reason='requires live PostgreSQL CI service')
 def test_async_claim_parity_live_postgres_conflict_temporal_provenance():
     async def run():
         adapter=StorageEngine.from_env(); await adapter.connect()

@@ -354,7 +354,7 @@ class KnowledgeGraphStore:
                 "status": "superseded_temporal", "audit_history_preserved": True}
 
     def _async_storage_url(self) -> str:
-        return ":memory:" if self.db_path == ":memory:" else (os.getenv("UIE_DATABASE_URL") or "sqlite:///" + self.db_path)
+        return ":memory:" if self.db_path == ":memory:" else (os.getenv("UIE_MEMORY_DATABASE_URL") or os.getenv("UIE_DATABASE_URL") or "sqlite:///" + self.db_path)
 
     async def aingest_claim(self, claim: Any, *, claim_id: str | None = None, storage: StorageEngine | None = None) -> dict:
         """Persist one graph claim using adapter-only SQL and one atomic transaction."""

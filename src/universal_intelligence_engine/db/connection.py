@@ -1,6 +1,6 @@
 """SQLite-compatible synchronous database connections for UIE stores.
 
-When UIE_DATABASE_URL is configured, synchronous memory repositories use Psycopg
+When UIE_MEMORY_DATABASE_URL is configured, synchronous memory repositories use Psycopg
 inside a project-specific PostgreSQL schema. SQLite remains the local/test fallback.
 """
 from __future__ import annotations
@@ -168,15 +168,15 @@ def connect_db(
 
     UIE_SYNC_STORAGE_BACKEND=sqlite keeps legacy synchronous fixtures local while
     the async StorageEngine can still exercise the configured PostgreSQL database.
-    Production leaves this unset so UIE_DATABASE_URL remains authoritative.
+    Production leaves this unset so UIE_MEMORY_DATABASE_URL is authoritative for cognitive memory.
     """
     path = str(db_path)
-    database_url = os.getenv("UIE_DATABASE_URL", "").strip()
+    database_url = (os.getenv("UIE_MEMORY_DATABASE_URL") or os.getenv("UIE_DATABASE_URL") or "").strip()
     sync_backend = os.getenv("UIE_SYNC_STORAGE_BACKEND", "").strip().lower()
     if sync_backend not in {"", "sqlite", "postgresql"}:
         raise ValueError("UIE_SYNC_STORAGE_BACKEND must be sqlite or postgresql")
     if sync_backend == "postgresql" and not database_url:
-        raise RuntimeError("UIE_DATABASE_URL is required for PostgreSQL sync storage")
+        raise RuntimeError("UIE_MEMORY_DATABASE_URL or UIE_DATABASE_URL is required for PostgreSQL sync storage")
     if sync_backend == "sqlite" or not database_url or path == ":memory:":
         return sqlite3.connect(path, timeout=timeout, isolation_level=isolation_level)
 
