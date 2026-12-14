@@ -266,19 +266,44 @@ async def public_demo_chat(body: PublicDemoRequest, request: Request):
             "human_clinician_required": True,
         },
     )
+    knowledge_lookup_degraded = False
     try:
         result = api_module.service.engine.run(
             intelligence_request,
             persist_memory=False,
         )
     except Exception as exc:
-        # Record only the exception class and traceback in private Render logs.
-        # Never expose provider errors, prompts, patient data, or configuration to the browser.
-        _logger.exception("Public UIE demo engine execution failed (exception_type=%s)", type(exc).__name__)
-        raise HTTPException(
-            status_code=503,
-            detail={"code": "DEMO_ENGINE_UNAVAILABLE", "message": "The demonstration is temporarily unavailable. Please try again later."},
-        ) from exc
+        # Public biomedical endpoints can be slow or temporarily unreachable.
+        # Keep the synthetic demo usable with the configured reasoning provider,
+        # while clearly marking that live source retrieval was unavailable.
+        _logger.warning(
+            "Public demo knowledge lookup failed; trying provider-only response (exception_type=%s)",
+            type(exc).__name__,
+            exc_info=True,
+        )
+        try:
+            result = api_module.service.engine.reasoning.reason(
+                intelligence_request,
+                (),
+            )
+            knowledge_lookup_degraded = True
+        except Exception as fallback_exc:
+            _logger.exception(
+                "Public UIE demo provider-only fallback failed (exception_type=%s)",
+                type(fallback_exc).__name__,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "DEMO_ENGINE_UNAVAILABLE", "message": "The demonstration is temporarily unavailable. Please try again later."},
+            ) from fallback_exc
+
+    result_metadata = dict(result.metadata)
+    if knowledge_lookup_degraded:
+        result_metadata.update({
+            "knowledge_lookup_degraded": True,
+            "live_sources_available": False,
+            "service_degraded": True,
+        })
 
     return {
         "mode": "synthetic_demo",
@@ -291,9 +316,11 @@ async def public_demo_chat(body: PublicDemoRequest, request: Request):
         ],
         "confidence": result.confidence,
         "metadata": {
-            "provider": result.metadata.get("provider", "unknown"),
-            "fallback_used": bool(result.metadata.get("fallback_used", False)),
-            "service_degraded": bool(result.metadata.get("service_degraded", False)),
+            "provider": result_metadata.get("provider", "unknown"),
+            "fallback_used": bool(result_metadata.get("fallback_used", False)),
+            "service_degraded": bool(result_metadata.get("service_degraded", False)),
+            "knowledge_lookup_degraded": bool(result_metadata.get("knowledge_lookup_degraded", False)),
+            "live_sources_available": bool(result_metadata.get("live_sources_available", True)),
         },
         "notice": "Fictional educational demonstration only. Not a diagnosis or substitute for care from a dentist.",
     }
