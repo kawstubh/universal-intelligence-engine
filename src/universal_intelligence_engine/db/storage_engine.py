@@ -37,7 +37,12 @@ class StorageEngine:
             dsn = re.sub(r'^postgresql\+asyncpg://','postgresql://',self.url)
             bootstrap = await asyncpg.connect(dsn=dsn, command_timeout=15)
             try:
-                await bootstrap.execute(f'CREATE SCHEMA IF NOT EXISTS "{self.schema}"')
+                schema_exists = await bootstrap.fetchval(
+                    "SELECT 1 FROM information_schema.schemata WHERE schema_name = $1",
+                    self.schema,
+                )
+                if not schema_exists:
+                    await bootstrap.execute(f'CREATE SCHEMA "{self.schema}"')
             finally:
                 await bootstrap.close()
             async def initialize_connection(connection):

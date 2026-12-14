@@ -80,3 +80,90 @@ def test_async_graph_rollback_does_not_leave_partial_nodes(tmp_path):
             assert await engine.fetchone('SELECT id FROM uie_entities WHERE id=?',('temp',)) is None
         finally: await engine.close()
     asyncio.run(run())
+
+
+def test_postgres_connect_skips_create_for_existing_restricted_schema(monkeypatch):
+    import asyncpg
+
+    class Bootstrap:
+        def __init__(self):
+            self.calls = []
+
+        async def fetchval(self, sql, *params):
+            self.calls.append((sql, params))
+            return 1
+
+        async def execute(self, sql, *params):
+            self.calls.append((sql, params))
+
+        async def close(self):
+            return None
+
+    class Pool:
+        async def close(self):
+            return None
+
+    bootstrap = Bootstrap()
+
+    async def fake_connect(*args, **kwargs):
+        return bootstrap
+
+    async def fake_create_pool(**kwargs):
+        return Pool()
+
+    monkeypatch.setattr(asyncpg, "connect", fake_connect)
+    monkeypatch.setattr(asyncpg, "create_pool", fake_create_pool)
+
+    async def run():
+        engine = StorageEngine("postgresql://restricted/mock", schema="uie_demo")
+        await engine.connect()
+        try:
+            assert any("information_schema.schemata" in call[0] for call in bootstrap.calls)
+            assert not any("CREATE SCHEMA" in call[0] for call in bootstrap.calls)
+        finally:
+            await engine.close()
+
+    asyncio.run(run())
+
+
+def test_postgres_connect_creates_missing_project_schema(monkeypatch):
+    import asyncpg
+
+    class Bootstrap:
+        def __init__(self):
+            self.calls = []
+
+        async def fetchval(self, sql, *params):
+            self.calls.append((sql, params))
+            return None
+
+        async def execute(self, sql, *params):
+            self.calls.append((sql, params))
+
+        async def close(self):
+            return None
+
+    class Pool:
+        async def close(self):
+            return None
+
+    bootstrap = Bootstrap()
+
+    async def fake_connect(*args, **kwargs):
+        return bootstrap
+
+    async def fake_create_pool(**kwargs):
+        return Pool()
+
+    monkeypatch.setattr(asyncpg, "connect", fake_connect)
+    monkeypatch.setattr(asyncpg, "create_pool", fake_create_pool)
+
+    async def run():
+        engine = StorageEngine("postgresql://writer/mock", schema="uie_new_project")
+        await engine.connect()
+        try:
+            assert any('CREATE SCHEMA "uie_new_project"' in call[0] for call in bootstrap.calls)
+        finally:
+            await engine.close()
+
+    asyncio.run(run())
