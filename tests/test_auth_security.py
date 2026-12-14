@@ -7,6 +7,7 @@ PUBLIC_OPERATIONS = {
     ("POST", "/v1/dental/auth/password/login"),
     ("POST", "/v1/dental/assistant/auth/login"),
     ("POST", "/v1/dental/public/appointments"),
+    ("POST", "/v1/dental/public/appointments/lookup"),
     ("POST", "/v1/dental/public/demo-requests"),
     ("POST", "/v1/dental/public/owner-activate"),
     ("GET", "/v1/dental/billing/plans"),
@@ -82,7 +83,7 @@ def test_protected_dental_routes_require_the_correct_auth_dependency():
             getattr(dep.call, "__name__", "")
             for dep in getattr(route, "dependant", None).dependencies
         }
-        auth_dependencies = {"require_doctor", "require_assistant", "require_patient"}
+        auth_dependencies = {"require_doctor", "require_assistant", "require_patient", "require_master_admin"}
         if public_methods:
             assert not (dependency_calls & auth_dependencies), (
                 "public operation must not inherit patient/doctor/assistant auth",
@@ -93,7 +94,9 @@ def test_protected_dental_routes_require_the_correct_auth_dependency():
         if not protected_methods:
             continue
 
-        if path.startswith(ASSISTANT_PATH_PREFIX):
+        if path.startswith("/v1/dental/master-admin/"):
+            expected_dependency = "require_master_admin"
+        elif path.startswith(ASSISTANT_PATH_PREFIX):
             expected_dependency = "require_assistant"
         elif path.startswith((PATIENT_PATH_PREFIX, PATIENT_DATA_PATH_PREFIX)):
             expected_dependency = "require_patient"
@@ -181,6 +184,7 @@ def test_openapi_documents_bearer_security_for_protected_routes():
 
     for path, method in (
         ("/v1/dental/public/appointments", "post"),
+        ("/v1/dental/public/appointments/lookup", "post"),
         ("/v1/dental/auth/password/login", "post"),
         ("/v1/dental/assistant/auth/login", "post"),
     ):
