@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
+from ..db.connection import connect_db, project_schema_for_path
 import uuid
 from collections import deque
 from datetime import datetime, timezone
@@ -104,7 +106,7 @@ class KnowledgeGraphStore:
                     conn.execute(f"ALTER TABLE uie_relations ADD COLUMN {name} {sql_type} DEFAULT {default}")
 
     def _connect(self):
-        conn = sqlite3.connect(self.db_path, timeout=15)
+        conn = connect_db(self.db_path, timeout=15)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
@@ -352,11 +354,11 @@ class KnowledgeGraphStore:
                 "status": "superseded_temporal", "audit_history_preserved": True}
 
     def _async_storage_url(self) -> str:
-        return ":memory:" if self.db_path == ":memory:" else "sqlite:///" + self.db_path
+        return ":memory:" if self.db_path == ":memory:" else (os.getenv("UIE_DATABASE_URL") or "sqlite:///" + self.db_path)
 
     async def aingest_claim(self, claim: Any, *, claim_id: str | None = None, storage: StorageEngine | None = None) -> dict:
         """Persist one graph claim using adapter-only SQL and one atomic transaction."""
-        engine=storage or StorageEngine(self._async_storage_url()); owns=storage is None
+        engine=storage or StorageEngine(self._async_storage_url(), schema=project_schema_for_path(self.db_path)); owns=storage is None
         if owns: await engine.connect()
         def val(key, default=None): return claim.get(key,default) if isinstance(claim,dict) else getattr(claim,key,default)
         subject=str(val("subject", "")).strip(); predicate=str(val("predicate", "")).strip()
@@ -387,7 +389,7 @@ class KnowledgeGraphStore:
 
     async def aget_entity_subgraph(self, entity_name: str, max_hops: int = 2, storage: StorageEngine | None = None) -> dict:
         """Async adapter-backed graph traversal; all node/edge SQL uses parameterized placeholders."""
-        engine=storage or StorageEngine(self._async_storage_url()); owns=storage is None
+        engine=storage or StorageEngine(self._async_storage_url(), schema=project_schema_for_path(self.db_path)); owns=storage is None
         if owns: await engine.connect()
         hops=max(0,min(6,int(max_hops))); normalized=_normal(entity_name)
         try:
@@ -420,7 +422,7 @@ class KnowledgeGraphStore:
     async def averify_integrity_chain(self, table_name: str = "memory_chain", storage: StorageEngine | None = None) -> tuple[bool,str | None]:
         """Verify graph memory-chain rows fetched through the storage abstraction."""
         if table_name not in {"memory_chain","uie_integrity_ledger"}: raise ValueError("unsupported integrity table")
-        engine=storage or StorageEngine(self._async_storage_url()); owns=storage is None
+        engine=storage or StorageEngine(self._async_storage_url(), schema=project_schema_for_path(self.db_path)); owns=storage is None
         if owns: await engine.connect()
         try:
             if table_name=="memory_chain":

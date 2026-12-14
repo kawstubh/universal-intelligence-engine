@@ -9,9 +9,10 @@ def test_health_reports_free_public_knowledge_and_native_reasoning(monkeypatch):
     providers = api.health()["providers"]
 
     assert providers["knowledge"] is True
-    assert providers["knowledge_provider"] == "wikipedia+europe-pmc-public-api"
-    assert providers["knowledge_mode"] == "best-effort-public-sources"
-    assert "Not broad web search" in providers["knowledge_limitations"]
+    assert providers["knowledge_provider"] == "wikipedia+europe-pmc+openalex+osv+nvd"
+    assert providers["knowledge_mode"] == "best-effort-public-sources-with-research-and-security-adapters"
+    assert "Not a universal web search API" in providers["knowledge_limitations"]
+    assert providers["knowledge_capabilities"]["cross_domain_scholarly_research"].startswith("OpenAlex")
     assert providers["reasoning"] is True
     assert providers["reasoning_provider"] == "native"
     assert providers["reasoning_model"] == "native"

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import os
+from ..db.connection import connect_db, project_schema_for_path
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,7 +25,8 @@ class CognitiveMemoryEngine:
     """Unify durable episodic, semantic, and procedural memory over a shared SQLite file."""
     def __init__(self, db_path: str | Path = ".data/claim_memory.sqlite3"):
         self.db_path = str(db_path)
-        self._async_storage_url = ":memory:" if self.db_path == ":memory:" else "sqlite:///" + self.db_path
+        self._async_storage_url = ":memory:" if self.db_path == ":memory:" else (os.getenv("UIE_DATABASE_URL") or "sqlite:///" + self.db_path)
+        self._async_schema = project_schema_for_path(self.db_path)
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.heuristics = HeuristicMemory(self.db_path)
@@ -36,7 +39,7 @@ class CognitiveMemoryEngine:
             ensure_integrity_ledger(conn)
 
     def _connect(self):
-        conn = sqlite3.connect(self.db_path, timeout=15)
+        conn = connect_db(self.db_path, timeout=15)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
@@ -72,7 +75,7 @@ class CognitiveMemoryEngine:
                               trajectory_scores: list[Mapping[str, Any]] | None = None, chosen_path_index: int | None = None,
                               feedback: Mapping[str, Any] | None = None, storage: StorageEngine | None = None) -> dict:
         """Async durable episode write using the shared storage adapter and atomic ledger append."""
-        engine = storage or StorageEngine(self._async_storage_url)
+        engine = storage or StorageEngine(self._async_storage_url, schema=self._async_schema)
         owns = storage is None
         if owns: await engine.connect()
         episode_id = str(uuid.uuid4()); created = _now()
@@ -92,7 +95,7 @@ class CognitiveMemoryEngine:
             if owns: await engine.close()
 
     async def arecall_episodes(self, query: str | None = None, limit: int = 20, storage: StorageEngine | None = None) -> list[dict]:
-        engine=storage or StorageEngine(self._async_storage_url); owns=storage is None
+        engine=storage or StorageEngine(self._async_storage_url, schema=self._async_schema); owns=storage is None
         if owns: await engine.connect()
         try:
             rows=await engine.fetchall("SELECT * FROM uie_episodes WHERE (? IS NULL OR lower(goal) LIKE ?) ORDER BY created_at DESC LIMIT ?",(query,f"%{query.lower()}%" if query else None,max(1,min(int(limit),100))))

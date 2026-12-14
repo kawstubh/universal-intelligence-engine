@@ -1,5 +1,6 @@
-﻿__pycache__/
+__pycache__/
 *.py[cod]
 .pytest_cache/
 .data/
 *.egg-info/
+.env.neon*.local

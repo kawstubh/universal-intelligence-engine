@@ -1,7 +1,7 @@
 [project]
 name = "universal-intelligence-engine"
-version = "0.5.0"
-description = "Domain-agnostic intelligence engine for research, reasoning, tools, agents, memory, and learning."
+version = "0.6.0"
+description = "Portfolio-wide intelligence engine for research, reasoning, tools, agents, memory, and learning."
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115,<0.120",
@@ -10,6 +10,7 @@ dependencies = [
     "cryptography>=43.0",
     "aiosqlite>=0.20,<1",
     "asyncpg>=0.29,<1",
+    "psycopg[binary]>=3.2,<4",
 ]
 
 [build-system]

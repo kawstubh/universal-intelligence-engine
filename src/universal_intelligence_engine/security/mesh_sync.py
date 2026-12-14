@@ -1,4 +1,4 @@
-﻿"""Ed25519-signed offline mesh batches re-anchored into UIE's append-only ledger."""
+"""Ed25519-signed offline mesh batches re-anchored into UIE's append-only ledger."""
 from __future__ import annotations
 
 import base64
@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import sqlite3
+from ..db.connection import connect_db
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -86,7 +87,7 @@ def register_node_public_key(db_path: str | Path, node_id: str, public_key_pem: 
     if not isinstance(key, Ed25519PublicKey):
         raise ValueError("only Ed25519 public keys are accepted")
     pem = key.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
-    with sqlite3.connect(str(db_path), timeout=5) as conn:
+    with connect_db(str(db_path), timeout=5) as conn:
         conn.executescript(MESH_SCHEMA)
         conn.execute("INSERT INTO uie_mesh_node_keys(node_id,public_key_pem,enabled) VALUES(?,?,1) "
                      "ON CONFLICT(node_id) DO UPDATE SET public_key_pem=excluded.public_key_pem,enabled=1",
@@ -144,7 +145,7 @@ def reconcile_offline_batch(sync_bundle: dict[str, Any], db_path: str | Path) ->
 
     db_path = str(db_path)
     Path(db_path).parent.mkdir(parents=True, exist_ok=True) if db_path != ":memory:" else None
-    with sqlite3.connect(db_path, timeout=10) as conn:
+    with connect_db(db_path, timeout=10) as conn:
         conn.row_factory = sqlite3.Row
         ensure_integrity_ledger(conn)
         conn.executescript(MESH_SCHEMA)

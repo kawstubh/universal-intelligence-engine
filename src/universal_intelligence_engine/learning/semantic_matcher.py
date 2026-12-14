@@ -1,6 +1,7 @@
 """Lightweight semantic similarity: optional embeddings, otherwise hashed token/ngram vectors."""
 from __future__ import annotations
 import hashlib, math, re, sqlite3, struct
+from ..db.connection import connect_db
 from pathlib import Path
 from typing import Callable, Iterable
 try:
@@ -72,7 +73,7 @@ class SemanticMatcher:
         return matches[:max(1,int(limit))]
     def persist_vector(self,db_path: str|Path,record_type: str,record_id: str,text: str)->bytes:
         blob=encode_float32(self.vectorize(text))
-        with sqlite3.connect(str(db_path)) as conn:
+        with connect_db(str(db_path)) as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS semantic_vectors (
                 record_type TEXT NOT NULL, record_id TEXT NOT NULL, dimensions INTEGER NOT NULL,
                 vector BLOB NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
