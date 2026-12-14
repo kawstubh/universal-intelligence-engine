@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import time
@@ -22,6 +23,7 @@ from pydantic import BaseModel, Field
 from .db.storage_engine import StorageEngine
 
 router = APIRouter(tags=["public-demo"])
+_logger = logging.getLogger("uie.public_demo")
 
 _CASES = {
     "gum-health": {
@@ -270,7 +272,9 @@ async def public_demo_chat(body: PublicDemoRequest, request: Request):
             persist_memory=False,
         )
     except Exception as exc:
-        # Never expose provider errors, prompts, or internal configuration.
+        # Record only the exception class and traceback in private Render logs.
+        # Never expose provider errors, prompts, patient data, or configuration to the browser.
+        _logger.exception("Public UIE demo engine execution failed (exception_type=%s)", type(exc).__name__)
         raise HTTPException(
             status_code=503,
             detail={"code": "DEMO_ENGINE_UNAVAILABLE", "message": "The demonstration is temporarily unavailable. Please try again later."},
