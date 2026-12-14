@@ -50,7 +50,7 @@ def test_sqlite_async_consumer_harvests_claims_graph_and_completion_ledger(tmp_p
         finally: await engine.close()
     asyncio.run(run())
 
-@pytest.mark.skipif(not os.getenv('UIE_DATABASE_URL','').startswith(('postgres://','postgresql://','postgresql+asyncpg://')), reason='requires live PostgreSQL 16 CI service')
+@pytest.mark.skipif(not (os.getenv('UIE_MEMORY_DATABASE_URL') or os.getenv('UIE_DATABASE_URL','')).startswith(('postgres://','postgresql://','postgresql+asyncpg://')), reason='requires live PostgreSQL 16 CI service')
 def test_live_postgres_consumer_concurrent_workers_claim_once_and_harvest(tmp_path):
     async def run():
         engine=StorageEngine.from_env(); await engine.connect(); await engine.initialize_schema()

@@ -38,7 +38,7 @@ def test_async_reflexion_failure_rule_transaction_and_no_sync_sqlite(tmp_path, m
     asyncio.run(run())
 
 
-@pytest.mark.skipif(not os.getenv('UIE_DATABASE_URL','').startswith(('postgres://','postgresql://','postgresql+asyncpg://')), reason='requires live PostgreSQL CI service')
+@pytest.mark.skipif(not (os.getenv('UIE_MEMORY_DATABASE_URL') or os.getenv('UIE_DATABASE_URL','')).startswith(('postgres://','postgresql://','postgresql+asyncpg://')), reason='requires live PostgreSQL CI service')
 def test_live_postgres_async_reflexion_failure_rule_and_ledger():
     async def run():
         engine=StorageEngine.from_env(); await engine.connect()
