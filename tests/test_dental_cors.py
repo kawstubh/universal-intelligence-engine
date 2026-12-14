@@ -1,7 +1,11 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from universal_intelligence_engine.api import _configured_cors_origins, _parse_cors_origins, app
+from universal_intelligence_engine.api import (
+    _configured_cors_origins,
+    _parse_cors_origins,
+    app,
+)
 
 
 def test_cors_configuration_fails_closed_when_unset(monkeypatch):
