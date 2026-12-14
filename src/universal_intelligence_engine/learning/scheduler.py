@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import sqlite3
+from ..db.connection import connect_db
 import threading
 import time
 import uuid
@@ -45,7 +46,7 @@ class CuriosityScheduler:
             """)
 
     def _connect(self):
-        conn = sqlite3.connect(self.state_path, timeout=15, isolation_level=None)
+        conn = connect_db(self.state_path, timeout=15, isolation_level=None)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -74,8 +75,14 @@ class CuriosityScheduler:
             return {"status": "skipped_overlap", "scheduled": False}
         started = time.monotonic()
         try:
-            # Existing learner enforces <=3 domains, <=5 queued URLs/domain and <=60s budget.
-            result = self.learner.run_cycle(query[:300])
+            # Prefer the async-first learner path in production. Keep a small
+            # compatibility fallback for test doubles and older injected learners.
+            # run_once executes in a worker thread when called by run_forever().
+            async_cycle = getattr(self.learner, "arun_cycle", None)
+            if callable(async_cycle):
+                result = asyncio.run(async_cycle(query[:300]))
+            else:
+                result = self.learner.run_cycle(query[:300])
             status = "completed" if not result.get("timed_out") and not result.get("error") else "completed_with_warnings"
             error = result.get("error")
             return_value = {"status": status, "scheduled": True, "result": result}

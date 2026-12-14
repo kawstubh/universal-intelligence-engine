@@ -10,15 +10,19 @@ class StorageResult:
     rowcount: int = 0
     lastrowid: int | None = None
 class StorageEngine:
-    def __init__(self, url: str | None = None, *, sqlite_path: str | None = None, pool: Any = None):
+    def __init__(self, url: str | None = None, *, sqlite_path: str | None = None,
+                 pool: Any = None, schema: str | None = None):
         self.url = url or os.getenv('UIE_DATABASE_URL') or ('sqlite:///' + (sqlite_path or os.getenv('UIE_SQLITE_PATH', '.data/uie.sqlite3')))
+        self.schema = schema or os.getenv("UIE_PROJECT_SCHEMA", "uie_default")
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", self.schema):
+            raise ValueError("PostgreSQL schema must be a safe lowercase identifier")
         self._pool, self._connection = pool, None
         self._lock = asyncio.Lock()
         if self.url.startswith(('postgres://','postgresql://','postgresql+asyncpg://')): self.dialect='postgresql'
         elif self.url.startswith('sqlite:///') or self.url in (':memory:','sqlite:///:memory:'): self.dialect='sqlite'
         else: raise ValueError('UIE_DATABASE_URL must use PostgreSQL or SQLite')
     @classmethod
-    def from_env(cls): return cls()
+    def from_env(cls, *, schema: str | None = None): return cls(schema=schema)
     def _sqlite_path(self):
         if self.url in (':memory:','sqlite:///:memory:'): return ':memory:'
         path=self.url.removeprefix('sqlite:///'); Path(path).parent.mkdir(parents=True,exist_ok=True); return path
@@ -30,7 +34,30 @@ class StorageEngine:
         elif self._pool is None:
             try: import asyncpg
             except ImportError as exc: raise RuntimeError('PostgreSQL storage requires asyncpg') from exc
-            self._pool=await asyncpg.create_pool(dsn=re.sub(r'^postgresql\+asyncpg://','postgresql://',self.url),min_size=1,max_size=5,command_timeout=15)
+            dsn = re.sub(r'^postgresql\+asyncpg://','postgresql://',self.url)
+            bootstrap = await asyncpg.connect(dsn=dsn, command_timeout=15)
+            try:
+                await bootstrap.execute(f'CREATE SCHEMA IF NOT EXISTS "{self.schema}"')
+            finally:
+                await bootstrap.close()
+            async def initialize_connection(connection):
+                await connection.execute(f'SET search_path TO "{self.schema}"')
+            async def reset_connection(connection):
+                # asyncpg resets a connection when returning it to the pool. Restore
+                # the tenant search_path after that reset so later acquisitions do
+                # not silently fall back to public.
+                await connection.reset()
+                await connection.execute(f'SET search_path TO "{self.schema}"')
+            self._pool = await asyncpg.create_pool(
+                dsn=dsn, min_size=1, max_size=5, command_timeout=15,
+                # Tenant schemas are selected per StorageEngine instance. Disable
+                # asyncpg's prepared-statement cache so schema DDL/search_path
+                # changes cannot leave a stale plan bound to another tenant.
+                statement_cache_size=0,
+                server_settings={"search_path": self.schema},
+                init=initialize_connection,
+                reset=reset_connection,
+            )
         return self
     async def close(self):
         if self._connection is not None: await self._connection.close(); self._connection=None
@@ -116,7 +143,11 @@ def _pg_sql(sql):
         elif c=='?': n+=1; out.append(f'${n}')
         else: out.append(c)
         i+=1
-    return ''.join(out)
+    translated = ''.join(out)
+    # PostgreSQL cannot infer the type of an untyped bind parameter used only
+    # in "? IS NULL"; constrain it to TEXT, matching the sync adapter.
+    translated = re.sub(r"\$(\d+)\s+IS\s+NULL", r"CAST($\1 AS TEXT) IS NULL", translated, flags=re.I)
+    return translated
 
 class _PostgresTransactionView:
     def __init__(self, conn): self.conn=conn

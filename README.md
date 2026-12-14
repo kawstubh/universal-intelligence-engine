@@ -30,12 +30,28 @@ The same engine can serve CueScene, Oralyn Dental, and future domain application
 
 The first production adapters are intentionally replaceable:
 
-- **FreePublicKnowledgeProvider**: keyless, best-effort retrieval from Wikipedia's public API; medical and dental queries also search Europe PMC's public biomedical literature API.
-- These public sources do not require a paid search subscription or API key. They are not broad web search; availability and evidence quality vary by query, and the engine must not invent evidence when results are empty.
+- **FreePublicKnowledgeProvider**: keyless, best-effort retrieval from Wikipedia and Europe PMC; explicit research queries additionally search the OpenAlex scholarly works API; security/CVE-intent queries additionally search the NVD CVE API; structured package/version coordinates additionally use OSV's public querybatch API.
+- **OpenAlex**: basic public scholarly search works without an API key. Optional `OPENALEX_API_KEY` is supported for a higher free quota. Research intent is required to avoid adding paper abstracts to routine conversational answers.
+- **OSV**: package checks require explicit structured coordinates in `IntelligenceRequest.context.packages` or `constraints.packages`, for example `[{"name":"fastapi","ecosystem":"PyPI","version":"0.115.0"}]`. UIE deliberately does not guess package names or versions.
+- **NVD**: CVE lookup runs only for explicit vulnerability/security research queries. Optional `NVD_API_KEY` is supported; keyless use is more rate constrained.
+- These are free public data APIs, not universal web search or guarantees of availability. Provider evidence is returned with provenance and timestamps but is not automatically fact-verified. A publication record is not proof that its findings are correct; a CVE listing is not a statement that a particular deployed system is affected.
 - **OpenAIResponsesReasoningProvider**: optional reasoning using `OPENAI_API_KEY` and `OPENAI_MODEL`; native reasoning is used when no OpenAI key is configured.
 
 No credentials are stored in source control.
 
+## Portfolio isolation and deployment boundary
+
+UIE is intended to be the shared intelligence layer for CueScene, Oralyn, Dr. Pranali Dental, VedicHeart, Saisha and future products. This cutover implements tenant-specific API service instances, credentials and persistence schemas. The MCP transport is intentionally not included in this Neon cutover; it requires a separate security review and release gate before an MCP endpoint is exposed.
+
+**Persistence status (local branch):** UIE has a shared SQLite/PostgreSQL storage adapter. When `UIE_DATABASE_URL` is set, synchronous repositories use Psycopg and async repositories use asyncpg; tenant paths map to separate PostgreSQL schemas (`uie_default`, `uie_cuescene`, `uie_oralyn`, `uie_dental`, `uie_vedicheart`, `uie_saisha`). Without the URL, local tests/development retain SQLite fallback. SQLite-only clinical lesson triggers are translated into PostgreSQL trigger functions that preserve the HMAC requirement.
+
+A dedicated Neon PostgreSQL project named `universal-intelligence-engine` is provisioned (project `delicate-dew-67743910`, database `uie`). A clean pre-migration baseline branch preserves the imported data: 8 heuristic rules, 42 memory-chain entries, 2 discovery missions, 68 reasoning episodes and 112 integrity-ledger entries. Source and backup files remain on disk; no SQLite source has been deleted. Integration testing is performed only on a disposable child branch of that baseline.
+
+**Deployment status:** these changes are local until reviewed and pushed. The live Render service has not yet been pointed to Neon or redeployed. Do not treat production as Neon-backed until a reviewed release is deployed with `UIE_DATABASE_URL` configured in Render. Keep the autonomous scheduler disabled until production backup/restore and end-to-end persistence tests are completed.
+
+The local PowerShell launcher reads `.env.neon.local` (git-ignored), sets `UIE_DATABASE_URL` only for that process tree, and starts the API without printing the connection string. It does not alter Render or other applications.
+
+The portfolio MCP endpoint, per-project Codex configurations and external-tool security review remain separate follow-up work; this branch does not claim those components are shipped.
 ## HTTP API
 
 Install:
@@ -44,11 +60,19 @@ Install:
 pip install .
 ```
 
-Run locally:
+Run locally with the SQLite fallback:
 
 ```bash
 uvicorn universal_intelligence_engine.api:app --reload --port 8000
 ```
+
+Run locally against the dedicated Neon database (Windows PowerShell):
+
+```powershell
+.\tooling\run_uie_neon.ps1
+```
+
+The launcher reads `.env.neon.local` (git-ignored), sets `UIE_DATABASE_URL` only for that process tree, and starts the API without printing the connection string. It does not alter Render or other applications.
 
 Health:
 
@@ -86,14 +110,31 @@ The response contains the answer, ranked evidence, confidence, actions, provider
 
 Copy `.env.example` and configure:
 
-- `UIE_API_KEY` (required to authorize API requests)
+- `UIE_API_KEY` (required for the legacy/default tenant)
+- one distinct `UIE_API_KEY_<PROJECT>` per enabled tenant (for example `UIE_API_KEY_CUESCENE`)
+- `UIE_ALLOWED_PROJECTS` (the tenant slug allowlist)
+- `UIE_DATA_ROOT` (durable root for named tenant stores; use the mounted persistent disk)
 - `OPENAI_API_KEY` (optional; native reasoning works without it)
 - `OPENAI_MODEL` (defaults to `gpt-6-luna`)
-- `UIE_MEMORY_PATH`
+- `UIE_MEMORY_PATH` (legacy/default tenant path)
+- `UIE_DATABASE_URL` (optional for local SQLite development; set to the dedicated Neon PostgreSQL URL for durable runtime persistence). Tenant schemas are derived from `UIE_DATA_ROOT/<project-slug>/`; do not set one shared schema for every product.
 
 The API fails closed for intelligence requests when `UIE_API_KEY` is missing.
 
 ## Learning and evaluation
+
+An authenticated tenant can launch one bounded curiosity cycle:
+
+```http
+POST /v1/learning/run
+Authorization: Bearer <project-specific-key>
+X-UIE-Project: <project-slug>
+Content-Type: application/json
+
+{"query":"investigate unresolved, low-confidence, or stale knowledge"}
+```
+
+The endpoint constructs the learner with the tenant's own corpus, queue and claim-memory paths, runs the async-first learner, limits each cycle to 60 seconds / three domains / five URLs per domain, and rejects overlapping cycles for the same project. It uses only the reviewed source seed catalog and existing robots/allowlist/redirect/SSRF/response-size protections. It does not activate a permanent worker, train model weights or promote unverified claims to facts.
 
 Learning is append-only and controlled. The engine does not rewrite its own source code or silently change policy.
 

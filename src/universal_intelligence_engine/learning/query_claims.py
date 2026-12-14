@@ -13,6 +13,7 @@ from .semantic_matcher import SemanticMatcher
 from .graph_store import KnowledgeGraphStore
 from .graph_reflexion import ReflexiveGraphValidator
 from ..db.storage_engine import StorageEngine
+from ..db.connection import project_schema_for_path
 from .contradiction import _temporal_rank
 
 
@@ -62,7 +63,7 @@ class ClaimQueryService:
         limit = max(1, min(int(limit), 100))
         min_confidence = max(0.0, min(1.0, float(min_confidence)))
         own_storage = storage is None
-        adapter = storage or StorageEngine(sqlite_path=self.memory.db_path)
+        adapter = storage or StorageEngine(sqlite_path=self.memory.db_path, schema=project_schema_for_path(self.memory.db_path))
         if own_storage:
             await adapter.connect()
         try:

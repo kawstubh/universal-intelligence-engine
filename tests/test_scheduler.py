@@ -41,3 +41,22 @@ def test_scheduler_uses_shared_lease_to_prevent_overlapping_processes(tmp_path):
         first._release_lease()
     assert second._acquire_lease() is True
     second._release_lease()
+
+def test_scheduler_prefers_async_first_learning_cycle(tmp_path):
+    class AsyncLearner:
+        def __init__(self):
+            self.calls = []
+        async def arun_cycle(self, query):
+            self.calls.append(query)
+            return {"domains_processed": 1, "elapsed_seconds": 0.01, "timed_out": False}
+
+    learner = AsyncLearner()
+    scheduler = CuriosityScheduler(
+        learner,
+        state_path=str(tmp_path / "async-scheduler.sqlite3"),
+        interval_seconds=60,
+        max_cycles=1,
+    )
+    result = scheduler.run_once("scheduled async curiosity")
+    assert result["status"] == "completed"
+    assert learner.calls == ["scheduled async curiosity"]
