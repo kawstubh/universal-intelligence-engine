@@ -433,6 +433,7 @@ async def require_master_admin(
     request: Request, authorization: str | None = Header(default=None)
 ) -> dict:
     """Require a separately configured platform-admin identity; fail closed."""
+    actor = await require_doctor(request, authorization)
     expected_email = os.getenv("ORALYN_MASTER_ADMIN_EMAIL", "").strip().lower()
     if not expected_email:
         raise HTTPException(
@@ -442,7 +443,6 @@ async def require_master_admin(
                 "message": "Oralyn Master Admin access is not configured.",
             },
         )
-    actor = await require_doctor(request, authorization)
     if str(actor.get("email") or "").strip().lower() != expected_email:
         raise HTTPException(
             403,
