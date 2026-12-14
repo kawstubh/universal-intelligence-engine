@@ -91,7 +91,7 @@ async def initialize_public_demo_storage() -> None:
     database_url = (os.getenv("UIE_DATABASE_URL") or "").strip()
     if not database_url:
         raise RuntimeError("UIE_DATABASE_URL is required for the public demo rate limiter")
-    storage = StorageEngine(url=database_url)
+    storage = StorageEngine(url=database_url, schema="uie_demo")
     await storage.connect()
     if storage.dialect == "postgresql":
         # The Neon production schema/table are provisioned by a reviewed DB
