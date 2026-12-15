@@ -23,12 +23,12 @@ from .dental_store import get_dental_store
 router = APIRouter(prefix="/professional", tags=["oralyn-professional"])
 STAFF_SESSION_TTL = 60 * 60 * 24 * 14
 ROLE_PERMISSIONS = {
-    "receptionist": {"patients.read", "appointments.read", "appointments.write", "billing.read", "chat.use"},
+    "receptionist": {"patients.read", "appointments.read", "appointments.write", "billing.read", "attendance.self", "chat.use"},
     "assistant": {"patients.read", "appointments.read", "clinical.read", "attendance.self", "chat.use"},
-    "accountant": {"patients.read", "billing.read", "billing.write", "expenses.read", "expenses.write", "reports.finance", "chat.use"},
-    "manager": {"patients.read", "appointments.read", "appointments.write", "billing.read", "billing.write", "inventory.read", "inventory.write", "lab.read", "lab.write", "staff.read", "attendance.read", "reports.read", "chat.use"},
-    "inventory": {"inventory.read", "inventory.write", "procurement.read", "procurement.write", "chat.use"},
-    "lab_technician": {"lab.read", "lab.write", "chat.use"},
+    "accountant": {"patients.read", "billing.read", "billing.write", "expenses.read", "expenses.write", "reports.finance", "attendance.self", "chat.use"},
+    "manager": {"patients.read", "appointments.read", "appointments.write", "billing.read", "billing.write", "inventory.read", "inventory.write", "lab.read", "lab.write", "staff.read", "attendance.read", "attendance.self", "reports.read", "chat.use"},
+    "inventory": {"inventory.read", "inventory.write", "procurement.read", "procurement.write", "attendance.self", "chat.use"},
+    "lab_technician": {"lab.read", "lab.write", "attendance.self", "chat.use"},
     "custom": {"chat.use"},
 }
 
@@ -252,7 +252,11 @@ async def create_staff(body: StaffCreateIn, actor: Annotated[dict, Depends(requi
     for target in clinic_ids:
         if _org_for_clinic(store, target) != org_id:
             raise HTTPException(403, "Staff can only be assigned to workspaces in this organisation")
-    allow = sorted(set(body.permissions) if body.role == "custom" else ROLE_PERMISSIONS[body.role])
+    valid_permissions = set().union(*ROLE_PERMISSIONS.values()) - {"*"}
+    requested_permissions = set(body.permissions)
+    if body.role == "custom" and (not requested_permissions.issubset(valid_permissions) or "*" in requested_permissions):
+        raise HTTPException(422, "Custom role contains an unsupported permission")
+    allow = sorted(requested_permissions if body.role == "custom" else ROLE_PERMISSIONS[body.role])
     staff_id = uuid.uuid4().hex
     now = _now()
     with store.transaction() as connection:
