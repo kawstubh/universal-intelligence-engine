@@ -469,6 +469,15 @@ class PurchaseOrderIn(BaseModel):
     expected_at: int | None = None
 
 
+class PurchaseOrderReceiptItemIn(BaseModel):
+    inventory_item_id: str
+    quantity: float = Field(gt=0)
+
+
+class PurchaseOrderReceiptIn(BaseModel):
+    items: list[PurchaseOrderReceiptItemIn] = Field(min_length=1, max_length=100)
+
+
 class QuotationItemIn(BaseModel):
     description: str = Field(min_length=1, max_length=200)
     quantity: float = Field(gt=0)
@@ -561,26 +570,88 @@ async def create_purchase_order(body: PurchaseOrderIn, actor: Annotated[dict, De
 
 
 @router.post("/purchase-orders/{order_id}/receive")
-async def receive_purchase_order(order_id: str, actor: Annotated[dict, Depends(require_professional_actor)]):
+async def receive_purchase_order(
+    order_id: str,
+    actor: Annotated[dict, Depends(require_professional_actor)],
+    body: PurchaseOrderReceiptIn | None = None,
+):
     _require_permission(actor, "procurement.write")
     store = get_dental_store()
     clinic_id = str(actor["clinic_id"])
-    rows = store._execute(_q(store, "SELECT id,status FROM dental_purchase_orders WHERE id=? AND clinic_id=?"), (order_id,clinic_id))
+    rows = store._execute(
+        _q(store, "SELECT id,status FROM dental_purchase_orders WHERE id=? AND clinic_id=?"),
+        (order_id, clinic_id),
+    )
     if not rows:
         raise HTTPException(404, "Purchase order not found")
-    if rows[0]["status"] == "received":
-        raise HTTPException(409, "Purchase order has already been received")
-    if rows[0]["status"] == "cancelled":
-        raise HTTPException(409, "Cancelled purchase orders cannot be received")
-    items = store._execute(_q(store, "SELECT inventory_item_id,quantity FROM dental_purchase_order_items WHERE purchase_order_id=?"), (order_id,))
+    if rows[0]["status"] in {"received", "cancelled"}:
+        raise HTTPException(409, "This purchase order cannot receive further items")
+    items = store._execute(
+        _q(store, "SELECT inventory_item_id,quantity,received_quantity FROM dental_purchase_order_items WHERE purchase_order_id=?"),
+        (order_id,),
+    )
+    if not items:
+        raise HTTPException(409, "Purchase order has no line items")
+    remaining = {
+        str(line["inventory_item_id"]): float(line["quantity"]) - float(line["received_quantity"] or 0)
+        for line in items
+    }
+    if body is None:
+        receipt = {item_id: qty for item_id, qty in remaining.items() if qty > 0}
+    else:
+        receipt = {}
+        for line in body.items:
+            if line.inventory_item_id in receipt:
+                raise HTTPException(422, "A purchase-order item can appear only once per receipt")
+            if line.inventory_item_id not in remaining:
+                raise HTTPException(422, "Receipt contains an item not present on this purchase order")
+            if line.quantity > remaining[line.inventory_item_id] + 1e-9:
+                raise HTTPException(422, "Received quantity exceeds the outstanding purchase-order quantity")
+            receipt[line.inventory_item_id] = line.quantity
+    if not receipt:
+        raise HTTPException(409, "No outstanding quantities remain to receive")
     now = int(time.time())
+    received_total = 0
+    all_received = True
+    org_id = _org_for_clinic(store, clinic_id)
     with store.transaction() as connection:
         for line in items:
-            store._execute(_q(store, "UPDATE dental_inventory_items SET quantity_on_hand=quantity_on_hand+?,updated_at=? WHERE id=? AND clinic_id=?"), (line["quantity"],_now(),line["inventory_item_id"],clinic_id),connection=connection)
-            store._execute(_q(store, "INSERT INTO dental_inventory_movements(id,organisation_id,clinic_id,item_id,movement_type,quantity_delta,reference_type,reference_id,note,actor_type,actor_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"),
-                (uuid.uuid4().hex,_org_for_clinic(store,clinic_id),clinic_id,line["inventory_item_id"],"receipt",line["quantity"],"purchase_order",order_id,"Purchase order received",actor["actor_type"],actor["actor_id"],_now()),connection=connection)
-        store._execute(_q(store, "UPDATE dental_purchase_orders SET status='received',received_at=?,updated_at=? WHERE id=? AND clinic_id=?"), (now,_now(),order_id,clinic_id),connection=connection)
-    return {"id":order_id,"status":"received","received_at":now,"items_received":len(items)}
+            item_id = str(line["inventory_item_id"])
+            received_now = receipt.get(item_id, 0)
+            cumulative = float(line["received_quantity"] or 0) + received_now
+            if cumulative + 1e-9 < float(line["quantity"]):
+                all_received = False
+            if received_now <= 0:
+                continue
+            store._execute(
+                _q(store, "UPDATE dental_purchase_order_items SET received_quantity=? WHERE purchase_order_id=? AND inventory_item_id=?"),
+                (cumulative, order_id, item_id), connection=connection,
+            )
+            store._execute(
+                _q(store, "UPDATE dental_inventory_items SET quantity_on_hand=quantity_on_hand+?,updated_at=? WHERE id=? AND clinic_id=?"),
+                (received_now, _now(), item_id, clinic_id), connection=connection,
+            )
+            store._execute(
+                _q(store, "INSERT INTO dental_inventory_movements(id,organisation_id,clinic_id,item_id,movement_type,quantity_delta,reference_type,reference_id,note,actor_type,actor_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"),
+                (uuid.uuid4().hex, org_id, clinic_id, item_id, "receipt", received_now,
+                 "purchase_order", order_id, "Purchase order goods received",
+                 actor["actor_type"], actor["actor_id"], _now()), connection=connection,
+            )
+            received_total += 1
+        status = "received" if all_received else "partially_received"
+        store._execute(
+            _q(store, "UPDATE dental_purchase_orders SET status=?,received_at=?,updated_at=? WHERE id=? AND clinic_id=?"),
+            (status, now if all_received else None, _now(), order_id, clinic_id), connection=connection,
+        )
+    return {
+        "id": order_id, "status": status, "received_at": now if all_received else None,
+        "line_items_updated": received_total,
+        "received_quantities": receipt,
+        "outstanding_quantities": {
+            item_id: max(0, qty - receipt.get(item_id, 0))
+            for item_id, qty in remaining.items()
+        },
+    }
 
 
 @router.get("/purchase-orders")
