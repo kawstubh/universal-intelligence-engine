@@ -813,7 +813,8 @@ async def enqueue_patient_message(body: OutboxMessageIn, actor: Annotated[dict, 
 
 @router.get("/analytics/overview")
 async def professional_analytics(actor: Annotated[dict, Depends(require_professional_actor)], since: str | None = None):
-    _require_permission(actor, "reports.read" if not _doctor(actor) else "reports.finance")
+    if not _doctor(actor) and not ({"reports.read", "reports.finance"} & _permissions(actor)):
+        raise HTTPException(403, detail={"code": "PROFESSIONAL_PERMISSION_DENIED", "permission": "reports.read or reports.finance"})
     store = get_dental_store()
     clinic_id = str(actor["clinic_id"])
     predicate = " AND created_at>=?" if since else ""
