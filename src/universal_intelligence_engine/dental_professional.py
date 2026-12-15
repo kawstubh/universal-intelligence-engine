@@ -445,3 +445,260 @@ async def storage_usage(actor: Annotated[dict, Depends(require_professional_acto
     rows = store._execute(_q(store, "SELECT used_bytes,quota_bytes FROM dental_storage_usage WHERE organisation_id=?"), (org_id,))
     used, quota = (int(rows[0]["used_bytes"]),int(rows[0]["quota_bytes"])) if rows else (0,5*1024*1024*1024)
     return {"used_bytes":used,"quota_bytes":quota,"remaining_bytes":max(0,quota-used),"usage_percent":round(used/quota*100,2) if quota else 0,"quota_gb":round(quota/(1024**3),2)}
+
+
+class SupplierIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    phone: str = Field(default="", max_length=40)
+    email: str = Field(default="", max_length=320)
+    gstin: str = Field(default="", max_length=15)
+    address: str = Field(default="", max_length=2000)
+
+
+class PurchaseOrderItemIn(BaseModel):
+    inventory_item_id: str
+    quantity: float = Field(gt=0)
+    unit_cost_paise: int = Field(ge=0)
+
+
+class PurchaseOrderIn(BaseModel):
+    supplier_id: str
+    order_number: str = Field(min_length=1, max_length=80)
+    items: list[PurchaseOrderItemIn] = Field(min_length=1, max_length=100)
+    tax_paise: int = Field(default=0, ge=0)
+    expected_at: int | None = None
+
+
+class QuotationItemIn(BaseModel):
+    description: str = Field(min_length=1, max_length=200)
+    quantity: float = Field(gt=0)
+    unit_price_paise: int = Field(ge=0)
+    tax_rate_bps: int = Field(default=0, ge=0, le=10000)
+
+
+class QuotationIn(BaseModel):
+    patient_id: str
+    quote_number: str = Field(min_length=1, max_length=80)
+    items: list[QuotationItemIn] = Field(min_length=1, max_length=100)
+
+
+class QuotationStatusIn(BaseModel):
+    status: str = Field(pattern=r"^(accepted|rejected|expired)$")
+
+
+class ExpenseIn(BaseModel):
+    category: str = Field(min_length=1, max_length=80)
+    description: str = Field(min_length=1, max_length=500)
+    amount_paise: int = Field(ge=0)
+    tax_paise: int = Field(default=0, ge=0)
+    expense_date: int
+    supplier_id: str | None = None
+    invoice_reference: str = Field(default="", max_length=100)
+
+
+class ConsentIn(BaseModel):
+    patient_id: str
+    treatment_name: str = Field(min_length=1, max_length=200)
+    form_version: str = Field(min_length=1, max_length=40)
+    content_hash: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    acknowledgement_method: str = Field(pattern=r"^(in_person|otp|digital_signature)$")
+
+
+class ConsentAcknowledgeIn(BaseModel):
+    acknowledged_at: int | None = None
+
+
+class PrescriptionIn(BaseModel):
+    patient_id: str
+    items: list[dict[str, Any]] = Field(min_length=1, max_length=50)
+    instructions: str = Field(default="", max_length=4000)
+
+
+@router.get("/suppliers")
+async def list_suppliers(actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "procurement.read")
+    store = get_dental_store()
+    org_id = _org_for_clinic(store, str(actor["clinic_id"]))
+    return store._execute(_q(store, "SELECT id,name,phone,email,gstin,address,active,created_at FROM dental_suppliers WHERE organisation_id=? AND active=true ORDER BY name"), (org_id,))
+
+
+@router.post("/suppliers", status_code=201)
+async def create_supplier(body: SupplierIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "procurement.write")
+    store = get_dental_store()
+    org_id = _org_for_clinic(store, str(actor["clinic_id"]))
+    item = {"id":uuid.uuid4().hex,"organisation_id":org_id,"name":body.name.strip(),"phone":body.phone.strip(),"email":body.email.strip().lower(),"gstin":body.gstin.strip().upper(),"address":body.address.strip(),"active":True,"created_at":_now()}
+    store._execute(_q(store, "INSERT INTO dental_suppliers(id,organisation_id,name,phone,email,gstin,address,active,created_at) VALUES (?,?,?,?,?,?,?,?,?)"), tuple(item[k] for k in ("id","organisation_id","name","phone","email","gstin","address","active","created_at")))
+    return item
+
+
+@router.post("/purchase-orders", status_code=201)
+async def create_purchase_order(body: PurchaseOrderIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "procurement.write")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    supplier = store._execute(_q(store, "SELECT id FROM dental_suppliers WHERE id=? AND organisation_id=? AND active=true"), (body.supplier_id,org_id))
+    if not supplier:
+        raise HTTPException(404, "Supplier not found in this organisation")
+    subtotal = 0
+    validated_items = []
+    for line in body.items:
+        found = store._execute(_q(store, "SELECT id FROM dental_inventory_items WHERE id=? AND clinic_id=? AND active=true"), (line.inventory_item_id,clinic_id))
+        if not found:
+            raise HTTPException(404, "A purchase-order item is not in this clinic")
+        line_total = round(line.quantity * line.unit_cost_paise)
+        subtotal += line_total
+        validated_items.append((line.inventory_item_id,line.quantity,line.unit_cost_paise))
+    total = subtotal + body.tax_paise
+    po_id, now = uuid.uuid4().hex, _now()
+    with store.transaction() as connection:
+        store._execute(_q(store, "INSERT INTO dental_purchase_orders(id,organisation_id,clinic_id,supplier_id,order_number,status,subtotal_paise,tax_paise,total_paise,expected_at,received_at,created_by,created_at,updated_at) VALUES (?,?,?,?,?,'draft',?,?,?,?,NULL,?,?,?)"),
+            (po_id,org_id,clinic_id,body.supplier_id,body.order_number,subtotal,body.tax_paise,total,body.expected_at,str(actor["actor_id"]),now,now),connection=connection)
+        for item_id,qty,cost in validated_items:
+            store._execute(_q(store, "INSERT INTO dental_purchase_order_items(id,purchase_order_id,inventory_item_id,quantity,unit_cost_paise,created_at) VALUES (?,?,?,?,?,?)"), (uuid.uuid4().hex,po_id,item_id,qty,cost,now),connection=connection)
+    return {"id":po_id,"order_number":body.order_number,"status":"draft","subtotal_paise":subtotal,"tax_paise":body.tax_paise,"total_paise":total,"item_count":len(validated_items)}
+
+
+@router.post("/purchase-orders/{order_id}/receive")
+async def receive_purchase_order(order_id: str, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "procurement.write")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    rows = store._execute(_q(store, "SELECT id,status FROM dental_purchase_orders WHERE id=? AND clinic_id=?"), (order_id,clinic_id))
+    if not rows:
+        raise HTTPException(404, "Purchase order not found")
+    if rows[0]["status"] == "received":
+        raise HTTPException(409, "Purchase order has already been received")
+    if rows[0]["status"] == "cancelled":
+        raise HTTPException(409, "Cancelled purchase orders cannot be received")
+    items = store._execute(_q(store, "SELECT inventory_item_id,quantity FROM dental_purchase_order_items WHERE purchase_order_id=?"), (order_id,))
+    now = int(time.time())
+    with store.transaction() as connection:
+        for line in items:
+            store._execute(_q(store, "UPDATE dental_inventory_items SET quantity_on_hand=quantity_on_hand+?,updated_at=? WHERE id=? AND clinic_id=?"), (line["quantity"],_now(),line["inventory_item_id"],clinic_id),connection=connection)
+            store._execute(_q(store, "INSERT INTO dental_inventory_movements(id,organisation_id,clinic_id,item_id,movement_type,quantity_delta,reference_type,reference_id,note,actor_type,actor_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"),
+                (uuid.uuid4().hex,_org_for_clinic(store,clinic_id),clinic_id,line["inventory_item_id"],"receipt",line["quantity"],"purchase_order",order_id,"Purchase order received",actor["actor_type"],actor["actor_id"],_now()),connection=connection)
+        store._execute(_q(store, "UPDATE dental_purchase_orders SET status='received',received_at=?,updated_at=? WHERE id=? AND clinic_id=?"), (now,_now(),order_id,clinic_id),connection=connection)
+    return {"id":order_id,"status":"received","received_at":now,"items_received":len(items)}
+
+
+@router.get("/purchase-orders")
+async def list_purchase_orders(actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "procurement.read")
+    store = get_dental_store()
+    return store._execute(_q(store, "SELECT * FROM dental_purchase_orders WHERE clinic_id=? ORDER BY created_at DESC LIMIT 300"), (str(actor["clinic_id"]),))
+
+
+@router.post("/quotations", status_code=201)
+async def create_quotation(body: QuotationIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "billing.write")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    if not store.get_patient(body.patient_id, clinic_id):
+        raise HTTPException(404, "Patient not found in this clinic")
+    subtotal = sum(round(line.quantity * line.unit_price_paise) for line in body.items)
+    tax = sum(round(line.quantity * line.unit_price_paise * line.tax_rate_bps / 10000) for line in body.items)
+    quote_id, now = uuid.uuid4().hex, _now()
+    item = {"id":quote_id,"organisation_id":org_id,"clinic_id":clinic_id,"patient_id":body.patient_id,"quote_number":body.quote_number,"items_json":json.dumps([line.model_dump() for line in body.items]),"subtotal_paise":subtotal,"tax_paise":tax,"total_paise":subtotal+tax,"status":"draft","accepted_at":None,"created_by":actor["actor_id"],"created_at":now,"updated_at":now}
+    store._execute(_q(store, "INSERT INTO dental_quotations(id,organisation_id,clinic_id,patient_id,quote_number,items_json,subtotal_paise,tax_paise,total_paise,status,accepted_at,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,'draft',NULL,?,?,?)"), tuple(item[k] for k in ("id","organisation_id","clinic_id","patient_id","quote_number","items_json","subtotal_paise","tax_paise","total_paise","created_by","created_at","updated_at")))
+    return {k:v for k,v in item.items() if k != "items_json"} | {"items":[line.model_dump() for line in body.items]}
+
+
+@router.get("/quotations")
+async def list_quotations(actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "billing.read")
+    store = get_dental_store()
+    rows = store._execute(_q(store, "SELECT * FROM dental_quotations WHERE clinic_id=? ORDER BY created_at DESC LIMIT 500"), (str(actor["clinic_id"]),))
+    for row in rows:
+        row["items"] = json.loads(row.pop("items_json") or "[]")
+    return rows
+
+
+@router.patch("/quotations/{quote_id}")
+async def update_quotation_status(quote_id: str, body: QuotationStatusIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "billing.write")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    rows = store._execute(_q(store, "SELECT status FROM dental_quotations WHERE id=? AND clinic_id=?"), (quote_id,clinic_id))
+    if not rows:
+        raise HTTPException(404, "Quotation not found")
+    if rows[0]["status"] != "draft":
+        raise HTTPException(409, "Only draft quotations can be decided")
+    accepted_at = int(time.time()) if body.status == "accepted" else None
+    store._execute(_q(store, "UPDATE dental_quotations SET status=?,accepted_at=?,updated_at=? WHERE id=? AND clinic_id=?"), (body.status,accepted_at,_now(),quote_id,clinic_id))
+    return {"id":quote_id,"status":body.status,"accepted_at":accepted_at}
+
+
+@router.get("/expenses")
+async def list_expenses(actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "expenses.read")
+    store = get_dental_store()
+    return store._execute(_q(store, "SELECT * FROM dental_expenses WHERE clinic_id=? ORDER BY expense_date DESC LIMIT 500"), (str(actor["clinic_id"]),))
+
+
+@router.post("/expenses", status_code=201)
+async def create_expense(body: ExpenseIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "expenses.write")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    if body.supplier_id:
+        supplier = store._execute(_q(store, "SELECT id FROM dental_suppliers WHERE id=? AND organisation_id=?"), (body.supplier_id,org_id))
+        if not supplier:
+            raise HTTPException(404, "Supplier not found")
+    item = {"id":uuid.uuid4().hex,"organisation_id":org_id,"clinic_id":clinic_id,"supplier_id":body.supplier_id,"category":body.category,"description":body.description,"amount_paise":body.amount_paise,"tax_paise":body.tax_paise,"expense_date":body.expense_date,"invoice_reference":body.invoice_reference,"created_by":actor["actor_id"],"created_at":_now()}
+    store._execute(_q(store, "INSERT INTO dental_expenses(id,organisation_id,clinic_id,supplier_id,category,description,amount_paise,tax_paise,expense_date,invoice_reference,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"), tuple(item[k] for k in ("id","organisation_id","clinic_id","supplier_id","category","description","amount_paise","tax_paise","expense_date","invoice_reference","created_by","created_at")))
+    return item
+
+
+@router.post("/consents", status_code=201)
+async def create_consent(body: ConsentIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    if not _doctor(actor):
+        raise HTTPException(403, "Only an authorised doctor can issue clinical consent forms")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    if not store.get_patient(body.patient_id, clinic_id):
+        raise HTTPException(404, "Patient not found in this clinic")
+    consent_id, now = uuid.uuid4().hex, _now()
+    store._execute(_q(store, "INSERT INTO dental_consent_forms(id,organisation_id,clinic_id,patient_id,treatment_name,form_version,content_hash,acknowledgement_method,acknowledged_at,document_id,created_by_doctor_id,created_at) VALUES (?,?,?,?,?,?,?,?,NULL,NULL,?,?)"), (consent_id,org_id,clinic_id,body.patient_id,body.treatment_name,body.form_version,body.content_hash,body.acknowledgement_method,actor["actor_id"],now))
+    return {"id":consent_id,"patient_id":body.patient_id,"treatment_name":body.treatment_name,"status":"awaiting_acknowledgement","created_at":now}
+
+
+@router.post("/consents/{consent_id}/acknowledge")
+async def acknowledge_consent(consent_id: str, body: ConsentAcknowledgeIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    if not _doctor(actor):
+        raise HTTPException(403, "Clinical consent acknowledgement must be recorded by the doctor")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    rows = store._execute(_q(store, "SELECT id,acknowledged_at FROM dental_consent_forms WHERE id=? AND clinic_id=?"), (consent_id,clinic_id))
+    if not rows:
+        raise HTTPException(404, "Consent form not found")
+    if rows[0]["acknowledged_at"] is not None:
+        raise HTTPException(409, "Consent has already been acknowledged")
+    acknowledged_at = body.acknowledged_at or int(time.time())
+    store._execute(_q(store, "UPDATE dental_consent_forms SET acknowledged_at=? WHERE id=? AND clinic_id=?"), (acknowledged_at,consent_id,clinic_id))
+    return {"id":consent_id,"status":"acknowledged","acknowledged_at":acknowledged_at}
+
+
+@router.get("/consents")
+async def list_consents(actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "clinical.read")
+    store = get_dental_store()
+    return store._execute(_q(store, "SELECT id,patient_id,treatment_name,form_version,acknowledgement_method,acknowledged_at,created_at FROM dental_consent_forms WHERE clinic_id=? ORDER BY created_at DESC LIMIT 500"), (str(actor["clinic_id"]),))
+
+
+@router.post("/prescriptions", status_code=201)
+async def create_prescription(body: PrescriptionIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    if not _doctor(actor):
+        raise HTTPException(403, "Only an authorised doctor can create prescriptions")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    if not store.get_patient(body.patient_id, clinic_id):
+        raise HTTPException(404, "Patient not found in this clinic")
+    prescription_id, now = uuid.uuid4().hex, _now()
+    store._execute(_q(store, "INSERT INTO dental_prescriptions(id,organisation_id,clinic_id,patient_id,items_json,instructions,status,created_by_doctor_id,created_at,updated_at) VALUES (?,?,?,?,?,?,'issued',?,?,?)"), (prescription_id,org_id,clinic_id,body.patient_id,json.dumps(body.items),body.instructions,actor["actor_id"],now,now))
+    return {"id":prescription_id,"patient_id":body.patient_id,"items":body.items,"instructions":body.instructions,"status":"issued","created_at":now}
