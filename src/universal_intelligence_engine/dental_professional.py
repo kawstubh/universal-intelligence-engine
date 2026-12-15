@@ -702,3 +702,64 @@ async def create_prescription(body: PrescriptionIn, actor: Annotated[dict, Depen
     prescription_id, now = uuid.uuid4().hex, _now()
     store._execute(_q(store, "INSERT INTO dental_prescriptions(id,organisation_id,clinic_id,patient_id,items_json,instructions,status,created_by_doctor_id,created_at,updated_at) VALUES (?,?,?,?,?,?,'issued',?,?,?)"), (prescription_id,org_id,clinic_id,body.patient_id,json.dumps(body.items),body.instructions,actor["actor_id"],now,now))
     return {"id":prescription_id,"patient_id":body.patient_id,"items":body.items,"instructions":body.instructions,"status":"issued","created_at":now}
+
+
+class StaffActiveIn(BaseModel):
+    active: bool
+
+
+@router.patch("/staff/{staff_id}/active")
+async def set_staff_active(staff_id: str, body: StaffActiveIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    if not _doctor(actor) or actor.get("role") not in {"owner", "admin"}:
+        raise HTTPException(403, "Only an organisation owner or administrator can manage staff access")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    rows = store._execute(_q(store, "SELECT id,active FROM dental_staff WHERE id=? AND organisation_id=?"), (staff_id,org_id))
+    if not rows:
+        raise HTTPException(404, "Staff account not found in this organisation")
+    now = _now()
+    with store.transaction() as connection:
+        store._execute(_q(store, "UPDATE dental_staff SET active=?,updated_at=? WHERE id=? AND organisation_id=?"), (body.active,now,staff_id,org_id),connection=connection)
+        if not body.active:
+            store._execute(_q(store, "UPDATE dental_staff_sessions SET revoked=true WHERE staff_id=?"), (staff_id,),connection=connection)
+            store._execute(_q(store, "UPDATE dental_staff_clinic_memberships SET active=false WHERE staff_id=?"), (staff_id,),connection=connection)
+    store.audit(str(actor["actor_id"]), "deactivate" if not body.active else "reactivate", "staff", staff_id, clinic_id=clinic_id)
+    return {"id":staff_id,"active":body.active}
+
+
+@router.get("/subscription")
+async def professional_subscription(actor: Annotated[dict, Depends(require_professional_actor)]):
+    if not _doctor(actor) or actor.get("role") not in {"owner", "admin"}:
+        raise HTTPException(403, "Only an organisation owner or administrator can view subscription usage")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    subscription = store._execute(_q(store,
+        "SELECT s.status,s.additional_staff_seats,s.additional_branches,s.storage_bytes_override,"
+        "p.id AS plan_id,p.name AS plan_name,p.included_doctors,p.included_staff,p.included_storage_bytes,p.included_branches "
+        "FROM dental_professional_subscriptions s JOIN dental_professional_plans p ON p.id=s.plan_id "
+        "WHERE s.organisation_id=?"), (org_id,))
+    plan = subscription[0] if subscription else {
+        "status":"not_configured","plan_id":"professional","plan_name":"Oralyn Professional",
+        "included_doctors":1,"included_staff":6,"included_storage_bytes":5*1024*1024*1024,
+        "included_branches":1,"additional_staff_seats":0,"additional_branches":0,"storage_bytes_override":None
+    }
+    staff_count = store._execute(_q(store, "SELECT COUNT(*) AS n FROM dental_staff WHERE organisation_id=? AND active=true"), (org_id,))
+    doctor_count = store._execute(_q(store,
+        "SELECT COUNT(DISTINCT m.doctor_id) AS n FROM dental_doctor_memberships m "
+        "JOIN dental_clinics c ON c.id=m.clinic_id WHERE c.organisation_id=? AND m.active=true"), (org_id,))
+    branch_count = store._execute(_q(store, "SELECT COUNT(*) AS n FROM dental_clinics WHERE organisation_id=? AND active=true"), (org_id,))
+    storage = store._execute(_q(store, "SELECT used_bytes,quota_bytes FROM dental_storage_usage WHERE organisation_id=?"), (org_id,))
+    used_bytes = int(storage[0]["used_bytes"]) if storage else 0
+    quota_bytes = int(plan["storage_bytes_override"] or plan["included_storage_bytes"])
+    return {
+        "plan_id":plan["plan_id"],"plan_name":plan["plan_name"],"status":plan["status"],
+        "included_doctors":int(plan["included_doctors"]),"active_doctors":int(doctor_count[0]["n"]),
+        "included_staff":int(plan["included_staff"]),"additional_staff_seats":int(plan["additional_staff_seats"]),
+        "active_staff":int(staff_count[0]["n"]),"staff_limit":int(plan["included_staff"])+int(plan["additional_staff_seats"]),
+        "included_branches":int(plan["included_branches"]),"additional_branches":int(plan["additional_branches"]),
+        "active_branches":int(branch_count[0]["n"]),"branch_limit":int(plan["included_branches"])+int(plan["additional_branches"]),
+        "storage_used_bytes":used_bytes,"storage_quota_bytes":quota_bytes,
+        "storage_remaining_bytes":max(0,quota_bytes-used_bytes)
+    }
