@@ -191,6 +191,7 @@ def upgrade() -> None:
         sa.Column("purchase_order_id", sa.String(64), sa.ForeignKey("dental_purchase_orders.id"), nullable=False),
         sa.Column("inventory_item_id", sa.String(64), sa.ForeignKey("dental_inventory_items.id"), nullable=False),
         sa.Column("quantity", sa.Numeric(14, 3), nullable=False),
+        sa.Column("received_quantity", sa.Numeric(14, 3), nullable=False, server_default="0"),
         sa.Column("unit_cost_paise", sa.BigInteger(), nullable=False),
         sa.Column("created_at", sa.Text(), nullable=False),
     )
