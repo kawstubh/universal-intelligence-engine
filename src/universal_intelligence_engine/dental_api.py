@@ -544,6 +544,53 @@ async def create_organisation_workspace(
 ):
     store = get_dental_store()
     _require_organisation_admin(store, actor, organisation_id)
+    # Enforce the Professional branch entitlement before creating another workspace.
+    # The plan defaults to one included branch when no subscription row exists.
+    subscription_sql = (
+        "SELECT s.status,s.additional_branches,p.included_branches "
+        "FROM dental_professional_subscriptions s "
+        "JOIN dental_professional_plans p ON p.id=s.plan_id "
+        "WHERE s.organisation_id=%s"
+        if store.database_url
+        else "SELECT s.status,s.additional_branches,p.included_branches "
+        "FROM dental_professional_subscriptions s "
+        "JOIN dental_professional_plans p ON p.id=s.plan_id "
+        "WHERE s.organisation_id=?"
+    )
+    subscriptions = store._execute(subscription_sql, (organisation_id,))
+    if subscriptions:
+        sub = subscriptions[0]
+        if sub["status"] != "active":
+            raise HTTPException(
+                status_code=402,
+                detail={
+                    "code": "PROFESSIONAL_SUBSCRIPTION_INACTIVE",
+                    "message": "An active Oralyn Professional subscription is required to add branches",
+                },
+            )
+        included_branches = int(sub["included_branches"])
+        additional_branches = int(sub["additional_branches"])
+    else:
+        included_branches, additional_branches = 1, 0
+    branch_count_sql = (
+        "SELECT COUNT(*) AS n FROM dental_clinics WHERE organisation_id=%s AND active=true"
+        if store.database_url
+        else "SELECT COUNT(*) AS n FROM dental_clinics WHERE organisation_id=? AND active=1"
+    )
+    branch_count = int(store._execute(branch_count_sql, (organisation_id,))[0]["n"])
+    branch_limit = included_branches + additional_branches
+    if branch_count >= branch_limit:
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "code": "BRANCH_LIMIT_REACHED",
+                "included_branches": included_branches,
+                "additional_branches": additional_branches,
+                "active_branches": branch_count,
+                "branch_limit": branch_limit,
+                "message": "The organisation has reached its branch allowance. Add a branch seat to continue.",
+            },
+        )
     if body.parent_clinic_id:
         parent = _get_workspace_record(store, body.parent_clinic_id)
         if not parent or parent["organisation_id"] != organisation_id or not parent["active"]:
@@ -1741,3 +1788,9 @@ async def run_dental_intelligence(
         store.record_ai(body.patient_id, body.goal, result, clinic_id)
     store.audit(actor.get("id"), "run", "dental_intelligence", body.patient_id, clinic_id=clinic_id)
     return result
+
+
+# Oralyn Professional modules are mounted under the existing Dental API namespace.
+from .dental_professional import router as professional_router
+
+router.include_router(professional_router)
