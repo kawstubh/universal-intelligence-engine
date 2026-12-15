@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .contracts import Evidence, IntelligenceRequest, IntelligenceResponse
+from .dental_evidence import PubMedDentalEvidenceProvider
 from .web_knowledge import PublicWebKnowledgeStore
 from .reasoning.tool_reflexion import ToolReflexionEngine
 
@@ -79,6 +80,7 @@ class FreePublicKnowledgeProvider:
 
     def __init__(self, max_results: int = 8, web_knowledge: PublicWebKnowledgeStore | None = None, reflexion: ToolReflexionEngine | None = None):
         self.max_results = max(1, min(max_results, 12))
+        self.pubmed = PubMedDentalEvidenceProvider(max_results=min(self.max_results, 6))
         self.reflexion = reflexion or ToolReflexionEngine()
         self.web_knowledge = web_knowledge or PublicWebKnowledgeStore(
             os.getenv("UIE_WEB_KNOWLEDGE_PATH", ".data/web_knowledge.sqlite3"), reflexion=self.reflexion
@@ -94,6 +96,11 @@ class FreePublicKnowledgeProvider:
         evidence: list[Evidence] = self.web_knowledge.search(query, limit=self.max_results)
         if self._MEDICAL_TERMS.search(query):
             evidence.extend(self._search_europe_pmc(request, query))
+        if self.pubmed.is_dental_query(query):
+            try:
+                evidence.extend(self.pubmed.search(request))
+            except (RuntimeError, ValueError, TypeError):
+                pass  # Optional PubMed source; preserve other provider results.
         evidence.extend(self._search_wikipedia(request, query))
         # Academic discovery is useful across every product domain, but only run
         # for explicit research intent so ordinary conversational queries are not
