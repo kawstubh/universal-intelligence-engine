@@ -807,7 +807,7 @@ async def enqueue_patient_message(body: OutboxMessageIn, actor: Annotated[dict, 
     org_id = _org_for_clinic(store, clinic_id)
     message_id, now = uuid.uuid4().hex, _now()
     store._execute(_q(store, "INSERT INTO dental_message_outbox(id,organisation_id,clinic_id,channel,recipient,template_key,payload_json,status,provider_message_id,attempts,last_error,scheduled_at,sent_at,created_at) VALUES (?,?,?,?,?,?,?,'queued',NULL,0,NULL,?,NULL,?)"),
-        (message_id,org_id,clinic_id,body.channel,body.recipient.strip(),body.template_key,json.dumps(body.payload),body.scheduled_at,int(time.time()),now))
+        (message_id,org_id,clinic_id,body.channel,body.recipient.strip(),body.template_key,json.dumps(body.payload),body.scheduled_at if body.scheduled_at is not None else int(time.time()),now))
     return {"id":message_id,"channel":body.channel,"status":"queued","scheduled_at":body.scheduled_at}
 
 
