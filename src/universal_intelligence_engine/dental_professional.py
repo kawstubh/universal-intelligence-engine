@@ -513,10 +513,6 @@ class ConsentIn(BaseModel):
     acknowledgement_method: str = Field(pattern=r"^(in_person|otp|digital_signature)$")
 
 
-class ConsentAcknowledgeIn(BaseModel):
-    acknowledged_at: int | None = None
-
-
 class PrescriptionIn(BaseModel):
     patient_id: str
     items: list[dict[str, Any]] = Field(min_length=1, max_length=50)
@@ -739,7 +735,7 @@ async def create_consent(body: ConsentIn, actor: Annotated[dict, Depends(require
 
 
 @router.post("/consents/{consent_id}/acknowledge")
-async def acknowledge_consent(consent_id: str, body: ConsentAcknowledgeIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+async def acknowledge_consent(consent_id: str, actor: Annotated[dict, Depends(require_professional_actor)]):
     if not _doctor(actor):
         raise HTTPException(403, "Clinical consent acknowledgement must be recorded by the doctor")
     store = get_dental_store()
@@ -749,7 +745,7 @@ async def acknowledge_consent(consent_id: str, body: ConsentAcknowledgeIn, actor
         raise HTTPException(404, "Consent form not found")
     if rows[0]["acknowledged_at"] is not None:
         raise HTTPException(409, "Consent has already been acknowledged")
-    acknowledged_at = body.acknowledged_at or int(time.time())
+    acknowledged_at = int(time.time())
     store._execute(_q(store, "UPDATE dental_consent_forms SET acknowledged_at=? WHERE id=? AND clinic_id=?"), (acknowledged_at,consent_id,clinic_id))
     return {"id":consent_id,"status":"acknowledged","acknowledged_at":acknowledged_at}
 
