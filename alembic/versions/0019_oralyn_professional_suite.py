@@ -337,11 +337,27 @@ def upgrade() -> None:
         sa.text(
             """INSERT INTO dental_professional_plans
             (id,name,included_doctors,included_staff,included_storage_bytes,included_branches,features_json,active,created_at)
-            VALUES ('professional','Oralyn Professional',1,6,5368709120,1,
-            '{"staff_management":true,"attendance":true,"internal_chat":true,"inventory":true,"procurement":true,"laboratory":true,"quotations":true,"expenses":true,"consent_forms":true,"prescriptions":true,"whatsapp":true,"sms":true,"analytics":true,"priority_support":true,"secure_storage":true,"uie_doctor_only":true}',true,:created_at)
+            VALUES (:id,:name,:included_doctors,:included_staff,:included_storage_bytes,:included_branches,:features_json,:active,:created_at)
             ON CONFLICT (id) DO NOTHING"""
         ),
-        {"created_at": now},
+        {
+            "id": "professional",
+            "name": "Oralyn Professional",
+            "included_doctors": 1,
+            "included_staff": 6,
+            "included_storage_bytes": 5 * 1024 * 1024 * 1024,
+            "included_branches": 1,
+            "features_json": sa.literal_column("'{}'").compile().string if False else __import__("json").dumps({
+                "staff_management": True, "attendance": True, "internal_chat": True,
+                "inventory": True, "procurement": True, "laboratory": True,
+                "quotations": True, "expenses": True, "consent_forms": True,
+                "prescriptions": True, "whatsapp": True, "sms": True,
+                "analytics": True, "priority_support": True, "secure_storage": True,
+                "uie_doctor_only": True,
+            }),
+            "active": True,
+            "created_at": now,
+        },
     )
 
 
