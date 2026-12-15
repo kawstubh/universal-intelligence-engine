@@ -101,7 +101,7 @@ class FreePublicKnowledgeProvider:
                 evidence.extend(self.pubmed.search(request))
             except (RuntimeError, ValueError, TypeError):
                 pass  # Optional PubMed source; preserve other provider results.
-        for adapter in (self._search_exa, self._search_tavily, self._search_brave):
+        for adapter in (self._search_exa, self._search_tavily, self._search_brave, self._search_perplexity, self._search_jina):
             try:
                 evidence.extend(adapter(request, query))
             except (RuntimeError, TypeError, ValueError):
@@ -403,6 +403,74 @@ class FreePublicKnowledgeProvider:
                 retrieved_at=_utc_now(), published_at=item.get("page_age"), content=str(item.get("description") or "")[:5000],
                 url=str(item["url"]), language=request.language or "en", locale=request.locale,
                 confidence=0.74, metadata={"provider":"brave","page_age":item.get("page_age")}))
+        return output
+
+    def _search_perplexity(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
+        """Retrieve ranked live web evidence from Perplexity Search API."""
+        key = os.getenv("PERPLEXITY_API_KEY")
+        if not key:
+            return []
+        data = _json_request(
+            "https://api.perplexity.ai/search",
+            method="POST",
+            headers={"Authorization": f"Bearer {key}"},
+            payload={"query": query[:500], "max_results": min(self.max_results, 6)},
+            timeout=18,
+        )
+        results = data.get("results", [])
+        output: list[Evidence] = []
+        for item in results[:self.max_results] if isinstance(results, list) else []:
+            if not isinstance(item, dict) or not item.get("url"):
+                continue
+            url = str(item["url"])
+            output.append(Evidence(
+                source="perplexity-web-search",
+                title=str(item.get("title") or url),
+                retrieved_at=_utc_now(),
+                published_at=item.get("date") or item.get("published_date"),
+                content=str(item.get("snippet") or item.get("text") or item.get("content") or "")[:5000],
+                url=url,
+                language=request.language or "en",
+                locale=request.locale,
+                confidence=0.78,
+                metadata={"provider": "perplexity", "score": item.get("score"), "last_updated": item.get("last_updated")},
+            ))
+        return output
+
+    def _search_jina(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
+        """Search web pages through Jina Search; requires a Jina API key."""
+        key = os.getenv("JINA_API_KEY")
+        if not key:
+            return []
+        data = _json_request(
+            "https://s.jina.ai/search",
+            method="POST",
+            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+            payload={"q": query[:500], "num": min(self.max_results, 6)},
+            timeout=20,
+            max_bytes=3_000_000,
+        )
+        results = data.get("data", data.get("results", []))
+        output: list[Evidence] = []
+        for item in results[:self.max_results] if isinstance(results, list) else []:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("url") or item.get("link")
+            if not url:
+                continue
+            content = item.get("content") or item.get("description") or item.get("snippet") or ""
+            output.append(Evidence(
+                source="jina-web-search",
+                title=str(item.get("title") or url),
+                retrieved_at=_utc_now(),
+                published_at=item.get("published_at") or item.get("date"),
+                content=str(content)[:5000],
+                url=str(url),
+                language=request.language or "en",
+                locale=request.locale,
+                confidence=0.75,
+                metadata={"provider": "jina", "score": item.get("score"), "engine": "jina-search"},
+            ))
         return output
 
     def _search_wikipedia(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
