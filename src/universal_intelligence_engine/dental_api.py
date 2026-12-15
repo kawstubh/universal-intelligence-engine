@@ -1741,3 +1741,9 @@ async def run_dental_intelligence(
         store.record_ai(body.patient_id, body.goal, result, clinic_id)
     store.audit(actor.get("id"), "run", "dental_intelligence", body.patient_id, clinic_id=clinic_id)
     return result
+
+
+# Oralyn Professional modules are mounted under the existing Dental API namespace.
+from .dental_professional import router as professional_router
+
+router.include_router(professional_router)
