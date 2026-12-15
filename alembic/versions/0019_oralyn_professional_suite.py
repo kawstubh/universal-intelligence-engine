@@ -7,6 +7,8 @@ records are not rewritten.
 """
 from __future__ import annotations
 
+import json
+
 import sqlalchemy as sa
 from sqlalchemy import inspect
 
@@ -347,7 +349,7 @@ def upgrade() -> None:
             "included_staff": 6,
             "included_storage_bytes": 5 * 1024 * 1024 * 1024,
             "included_branches": 1,
-            "features_json": sa.literal_column("'{}'").compile().string if False else __import__("json").dumps({
+            "features_json": json.dumps({
                 "staff_management": True, "attendance": True, "internal_chat": True,
                 "inventory": True, "procurement": True, "laboratory": True,
                 "quotations": True, "expenses": True, "consent_forms": True,
