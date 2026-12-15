@@ -723,7 +723,7 @@ async def set_staff_active(staff_id: str, body: StaffActiveIn, actor: Annotated[
         store._execute(_q(store, "UPDATE dental_staff SET active=?,updated_at=? WHERE id=? AND organisation_id=?"), (body.active,now,staff_id,org_id),connection=connection)
         if not body.active:
             store._execute(_q(store, "UPDATE dental_staff_sessions SET revoked=true WHERE staff_id=?"), (staff_id,),connection=connection)
-            store._execute(_q(store, "UPDATE dental_staff_clinic_memberships SET active=false WHERE staff_id=?"), (staff_id,),connection=connection)
+        store._execute(_q(store, "UPDATE dental_staff_clinic_memberships SET active=? WHERE staff_id=?"), (body.active,staff_id),connection=connection)
     store.audit(str(actor["actor_id"]), "deactivate" if not body.active else "reactivate", "staff", staff_id, clinic_id=clinic_id)
     return {"id":staff_id,"active":body.active}
 
