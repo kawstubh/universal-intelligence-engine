@@ -1,0 +1,443 @@
+"""Oralyn Professional staff identity, RBAC, attendance and clinic chat API.
+
+All queries are scoped to an organisation and active clinic membership. Staff
+sessions are distinct from doctor sessions; staff identities never receive UIE
+or clinical-authoring privileges.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+import time
+import uuid
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from .dental_auth import hash_password, require_doctor, verify_password
+from .dental_store import get_dental_store
+
+router = APIRouter(prefix="/professional", tags=["oralyn-professional"])
+STAFF_SESSION_TTL = 60 * 60 * 24 * 14
+ROLE_PERMISSIONS = {
+    "receptionist": {"patients.read", "appointments.read", "appointments.write", "billing.read", "chat.use"},
+    "assistant": {"patients.read", "appointments.read", "clinical.read", "attendance.self", "chat.use"},
+    "accountant": {"patients.read", "billing.read", "billing.write", "expenses.read", "expenses.write", "reports.finance", "chat.use"},
+    "manager": {"patients.read", "appointments.read", "appointments.write", "billing.read", "billing.write", "inventory.read", "inventory.write", "lab.read", "lab.write", "staff.read", "attendance.read", "reports.read", "chat.use"},
+    "inventory": {"inventory.read", "inventory.write", "procurement.read", "procurement.write", "chat.use"},
+    "lab_technician": {"lab.read", "lab.write", "chat.use"},
+    "custom": {"chat.use"},
+}
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _is_pg(store) -> bool:
+    return bool(store.database_url)
+
+
+def _q(store, sql: str) -> str:
+    return sql.replace("?", "%s") if _is_pg(store) else sql
+
+
+def _org_for_clinic(store, clinic_id: str) -> str:
+    rows = store._execute(
+        _q(store, "SELECT organisation_id FROM dental_clinics WHERE id=? AND active=true"),
+        (clinic_id,),
+    )
+    if not rows:
+        raise HTTPException(404, "Clinic workspace not found")
+    return str(rows[0]["organisation_id"])
+
+
+def _doctor(actor: dict) -> bool:
+    return actor.get("actor_type") == "doctor"
+
+
+def _permissions(actor: dict) -> set[str]:
+    if _doctor(actor):
+        return {"*"}
+    return set(actor.get("permissions") or [])
+
+
+def _require_permission(actor: dict, permission: str) -> None:
+    if "*" in _permissions(actor) or permission in _permissions(actor):
+        return
+    raise HTTPException(403, detail={"code": "PROFESSIONAL_PERMISSION_DENIED", "permission": permission})
+
+
+async def require_professional_actor(
+    request: Request, authorization: str | None = Header(default=None)
+) -> dict:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Bearer access token required")
+    try:
+        doctor = await require_doctor(request, authorization)
+        return {**doctor, "actor_type": "doctor", "actor_id": str(doctor.get("id") or doctor.get("user_id"))}
+    except HTTPException:
+        token = authorization[7:].strip()
+        if len(token) < 20:
+            raise HTTPException(401, "Invalid or expired professional session")
+        store = get_dental_store()
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        rows = store._execute(
+            _q(store,
+               "SELECT s.staff_id,s.clinic_id,s.expires_at,s.revoked,u.organisation_id,u.email,"
+               "u.display_name,u.role,u.permissions_json,u.active "
+               "FROM dental_staff_sessions s JOIN dental_staff u ON u.id=s.staff_id "
+               "JOIN dental_staff_clinic_memberships m ON m.staff_id=u.id AND m.clinic_id=s.clinic_id "
+               "JOIN dental_clinics c ON c.id=s.clinic_id "
+               "WHERE s.token_hash=? AND m.active=true AND c.active=true"),
+            (token_hash,),
+        )
+        if not rows:
+            raise HTTPException(401, "Invalid or expired professional session")
+        row = rows[0]
+        if row["revoked"] or not row["active"] or int(row["expires_at"]) < int(time.time()):
+            raise HTTPException(401, "Professional session expired")
+        try:
+            permissions = json.loads(row["permissions_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            permissions = {}
+        return {
+            "actor_type": "staff",
+            "actor_id": str(row["staff_id"]),
+            "id": str(row["staff_id"]),
+            "clinic_id": str(row["clinic_id"]),
+            "organisation_id": str(row["organisation_id"]),
+            "email": row["email"],
+            "display_name": row["display_name"],
+            "role": row["role"],
+            "permissions": permissions.get("allow", sorted(ROLE_PERMISSIONS.get(row["role"], set()))),
+        }
+
+
+class StaffCreateIn(BaseModel):
+    email: str = Field(min_length=6, max_length=320)
+    display_name: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=12, max_length=256)
+    role: str = Field(pattern=r"^(receptionist|assistant|accountant|manager|inventory|lab_technician|custom)$")
+    clinic_ids: list[str] = Field(default_factory=list, max_length=30)
+    permissions: list[str] = Field(default_factory=list, max_length=50)
+
+
+class StaffLoginIn(BaseModel):
+    email: str = Field(min_length=6, max_length=320)
+    password: str = Field(min_length=1, max_length=256)
+    clinic_id: str | None = None
+
+
+class AttendanceNoteIn(BaseModel):
+    note: str = Field(default="", max_length=500)
+
+
+class ChatMessageIn(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+
+
+class InventoryItemIn(BaseModel):
+    sku: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=200)
+    unit: str = Field(default="unit", max_length=32)
+    reorder_level: float = Field(default=0, ge=0)
+    unit_cost_paise: int = Field(default=0, ge=0)
+
+
+class InventoryMovementIn(BaseModel):
+    movement_type: str = Field(pattern=r"^(receipt|consumption|adjustment|return)$")
+    quantity: float = Field(gt=0)
+    note: str = Field(default="", max_length=500)
+    reference_type: str = Field(default="manual", max_length=40)
+    reference_id: str | None = Field(default=None, max_length=64)
+
+
+class LabOrderIn(BaseModel):
+    patient_id: str
+    lab_name: str = Field(min_length=1, max_length=200)
+    work_type: str = Field(min_length=1, max_length=120)
+    shade: str = Field(default="", max_length=40)
+    due_at: int | None = None
+    cost_paise: int = Field(default=0, ge=0)
+    notes: str = Field(default="", max_length=4000)
+
+
+class LabStatusIn(BaseModel):
+    status: str = Field(pattern=r"^(requested|sent|in_progress|ready|received|cancelled)$")
+    notes: str | None = Field(default=None, max_length=4000)
+
+
+@router.post("/auth/login")
+async def staff_login(body: StaffLoginIn):
+    store = get_dental_store()
+    email = body.email.strip().lower()
+    rows = store._execute(
+        _q(store, "SELECT * FROM dental_staff WHERE email=? AND active=true"),
+        (email,),
+    )
+    if not rows or not verify_password(body.password, str(rows[0].get("password_hash") or "")):
+        raise HTTPException(401, detail={"code": "INVALID_CREDENTIALS", "message": "Email or password is incorrect"})
+    staff = rows[0]
+    memberships = store._execute(
+        _q(store,
+           "SELECT m.clinic_id,c.name FROM dental_staff_clinic_memberships m "
+           "JOIN dental_clinics c ON c.id=m.clinic_id "
+           "WHERE m.staff_id=? AND m.active=true AND c.active=true ORDER BY c.name"),
+        (staff["id"],),
+    )
+    if body.clinic_id:
+        memberships = [m for m in memberships if str(m["clinic_id"]) == body.clinic_id]
+    if not memberships:
+        raise HTTPException(403, "No active clinic workspace is assigned to this staff account")
+    clinic_id = str(memberships[0]["clinic_id"])
+    token = secrets.token_urlsafe(48)
+    now = _now()
+    store._execute(
+        _q(store, "INSERT INTO dental_staff_sessions(token_hash,staff_id,clinic_id,expires_at,revoked,created_at) VALUES (?,?,?,?,?,?)"),
+        (hashlib.sha256(token.encode()).hexdigest(), staff["id"], clinic_id, int(time.time()) + STAFF_SESSION_TTL, False, now),
+    )
+    permissions = json.loads(staff.get("permissions_json") or "{}")
+    return {
+        "access_token": token,
+        "token_type": "Bearer",
+        "expires_in": STAFF_SESSION_TTL,
+        "user": {"id": staff["id"], "email": email, "display_name": staff["display_name"], "role": staff["role"], "clinic_id": clinic_id, "actor_type": "staff", "permissions": permissions.get("allow", sorted(ROLE_PERMISSIONS.get(staff["role"], set())))},
+        "workspaces": memberships,
+    }
+
+
+@router.get("/staff")
+async def list_staff(actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "staff.read")
+    if not _doctor(actor) and actor.get("role") not in {"manager"}:
+        raise HTTPException(403, "Only the doctor or clinic manager can view staff")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    return store._execute(
+        _q(store,
+           "SELECT u.id,u.email,u.display_name,u.role,u.active,u.created_at "
+           "FROM dental_staff u JOIN dental_staff_clinic_memberships m ON m.staff_id=u.id "
+           "WHERE u.organisation_id=? AND m.clinic_id=? AND m.active=true ORDER BY u.display_name"),
+        (org_id, clinic_id),
+    )
+
+
+@router.post("/staff", status_code=201)
+async def create_staff(body: StaffCreateIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    if not _doctor(actor):
+        raise HTTPException(403, "Only the clinic doctor can create staff accounts")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    email = body.email.strip().lower()
+    if store._execute(_q(store, "SELECT id FROM dental_staff WHERE email=?"), (email,)):
+        raise HTTPException(409, "A staff account already uses this email")
+    subscription = store._execute(
+        _q(store,
+           "SELECT s.additional_staff_seats,p.included_staff FROM dental_professional_subscriptions s "
+           "JOIN dental_professional_plans p ON p.id=s.plan_id WHERE s.organisation_id=? AND s.status='active'"),
+        (org_id,),
+    )
+    included = int(subscription[0]["included_staff"]) if subscription else 6
+    extra = int(subscription[0]["additional_staff_seats"]) if subscription else 0
+    current = store._execute(_q(store, "SELECT COUNT(*) AS n FROM dental_staff WHERE organisation_id=? AND active=true"), (org_id,))
+    if int(current[0]["n"]) >= included + extra:
+        raise HTTPException(402, detail={"code": "STAFF_SEAT_LIMIT_REACHED", "included_staff": included, "additional_seats": extra})
+    clinic_ids = list(dict.fromkeys(body.clinic_ids or [clinic_id]))
+    for target in clinic_ids:
+        if _org_for_clinic(store, target) != org_id:
+            raise HTTPException(403, "Staff can only be assigned to workspaces in this organisation")
+    allow = sorted(set(body.permissions) if body.role == "custom" else ROLE_PERMISSIONS[body.role])
+    staff_id = uuid.uuid4().hex
+    now = _now()
+    with store.transaction() as connection:
+        store._execute(
+            _q(store, "INSERT INTO dental_staff(id,organisation_id,home_clinic_id,email,display_name,password_hash,role,permissions_json,active,created_by_doctor_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"),
+            (staff_id, org_id, clinic_id, email, body.display_name.strip(), hash_password(body.password), body.role, json.dumps({"allow": allow}), True, str(actor.get("id") or actor.get("actor_id")), now, now),
+            connection=connection,
+        )
+        for target in clinic_ids:
+            store._execute(
+                _q(store, "INSERT INTO dental_staff_clinic_memberships(staff_id,clinic_id,active,created_at) VALUES (?,?,?,?)"),
+                (staff_id, target, True, now),
+                connection=connection,
+            )
+    store.audit(str(actor.get("id") or actor.get("actor_id")), "create", "staff", staff_id, clinic_id=clinic_id)
+    return {"id": staff_id, "email": email, "display_name": body.display_name, "role": body.role, "active": True, "clinic_ids": clinic_ids, "permissions": allow}
+
+
+@router.post("/attendance/check-in")
+async def attendance_check_in(body: AttendanceNoteIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "attendance.self")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    actor_id = str(actor["actor_id"])
+    open_rows = store._execute(
+        _q(store, "SELECT id FROM dental_staff_attendance WHERE staff_id=? AND clinic_id=? AND check_out_at IS NULL"),
+        (actor_id, clinic_id),
+    )
+    if open_rows:
+        raise HTTPException(409, "An attendance session is already open")
+    attendance_id = uuid.uuid4().hex
+    now = int(time.time())
+    store._execute(
+        _q(store, "INSERT INTO dental_staff_attendance(id,organisation_id,clinic_id,staff_id,check_in_at,check_out_at,note,created_at) VALUES (?,?,?,?,?,NULL,?,?)"),
+        (attendance_id, org_id, clinic_id, actor_id, now, body.note, _now()),
+    )
+    return {"id": attendance_id, "check_in_at": now, "status": "checked_in"}
+
+
+@router.post("/attendance/check-out")
+async def attendance_check_out(actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "attendance.self")
+    store = get_dental_store()
+    rows = store._execute(
+        _q(store, "SELECT id,check_in_at FROM dental_staff_attendance WHERE staff_id=? AND clinic_id=? AND check_out_at IS NULL ORDER BY check_in_at DESC LIMIT 1"),
+        (str(actor["actor_id"]), str(actor["clinic_id"])),
+    )
+    if not rows:
+        raise HTTPException(409, "No open attendance session")
+    now = int(time.time())
+    store._execute(_q(store, "UPDATE dental_staff_attendance SET check_out_at=? WHERE id=?"), (now, rows[0]["id"]))
+    return {"id": rows[0]["id"], "check_in_at": rows[0]["check_in_at"], "check_out_at": now, "status": "checked_out"}
+
+
+@router.get("/attendance")
+async def attendance_report(actor: Annotated[dict, Depends(require_professional_actor)], since: int | None = None):
+    _require_permission(actor, "attendance.read")
+    store = get_dental_store()
+    org_id = _org_for_clinic(store, str(actor["clinic_id"]))
+    query = "SELECT a.id,a.staff_id,s.display_name,a.clinic_id,a.check_in_at,a.check_out_at,a.note FROM dental_staff_attendance a JOIN dental_staff s ON s.id=a.staff_id WHERE a.organisation_id=?"
+    params: list[Any] = [org_id]
+    if since is not None:
+        query += " AND a.check_in_at>=?"
+        params.append(since)
+    query += " ORDER BY a.check_in_at DESC LIMIT 500"
+    return store._execute(_q(store, query), tuple(params))
+
+
+@router.get("/chat")
+async def list_chat(actor: Annotated[dict, Depends(require_professional_actor)], before: str | None = None):
+    _require_permission(actor, "chat.use")
+    store = get_dental_store()
+    query = "SELECT id,sender_type,sender_id,body,created_at FROM dental_staff_chat_messages WHERE clinic_id=?"
+    params: list[Any] = [str(actor["clinic_id"])]
+    if before:
+        query += " AND created_at<?"
+        params.append(before)
+    query += " ORDER BY created_at DESC LIMIT 100"
+    return list(reversed(store._execute(_q(store, query), tuple(params))))
+
+
+@router.post("/chat", status_code=201)
+async def send_chat(body: ChatMessageIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "chat.use")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    item = {"id": uuid.uuid4().hex, "organisation_id": org_id, "clinic_id": clinic_id, "sender_type": actor["actor_type"], "sender_id": str(actor["actor_id"]), "body": body.body.strip(), "created_at": _now()}
+    store._execute(
+        _q(store, "INSERT INTO dental_staff_chat_messages(id,organisation_id,clinic_id,sender_type,sender_id,body,created_at) VALUES (?,?,?,?,?,?,?)"),
+        tuple(item[k] for k in ("id","organisation_id","clinic_id","sender_type","sender_id","body","created_at")),
+    )
+    return item
+
+
+@router.get("/inventory")
+async def list_inventory(actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "inventory.read")
+    store = get_dental_store()
+    rows = store._execute(_q(store, "SELECT * FROM dental_inventory_items WHERE clinic_id=? AND active=true ORDER BY name"), (str(actor["clinic_id"]),))
+    return [{"id":r["id"],"sku":r["sku"],"name":r["name"],"unit":r["unit"],"quantity_on_hand":float(r["quantity_on_hand"]),"reorder_level":float(r["reorder_level"]),"unit_cost_paise":r["unit_cost_paise"],"low_stock":float(r["quantity_on_hand"])<=float(r["reorder_level"])} for r in rows]
+
+
+@router.post("/inventory", status_code=201)
+async def create_inventory_item(body: InventoryItemIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "inventory.write")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    item_id, now = uuid.uuid4().hex, _now()
+    store._execute(_q(store, "INSERT INTO dental_inventory_items(id,organisation_id,clinic_id,sku,name,unit,quantity_on_hand,reorder_level,unit_cost_paise,active,created_at,updated_at) VALUES (?,?,?,?,?,?,0,?,?,true,?,?)"),
+        (item_id,org_id,clinic_id,body.sku.strip(),body.name.strip(),body.unit,body.reorder_level,body.unit_cost_paise,now,now))
+    return {"id":item_id,**body.model_dump(),"quantity_on_hand":0,"low_stock":True}
+
+
+@router.post("/inventory/{item_id}/movements", status_code=201)
+async def move_inventory(item_id: str, body: InventoryMovementIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "inventory.write")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    item = store._execute(_q(store, "SELECT quantity_on_hand FROM dental_inventory_items WHERE id=? AND clinic_id=? AND active=true"), (item_id,clinic_id))
+    if not item:
+        raise HTTPException(404, "Inventory item not found")
+    old = float(item[0]["quantity_on_hand"])
+    delta = -body.quantity if body.movement_type == "consumption" else body.quantity
+    new = old + delta
+    if new < 0:
+        raise HTTPException(409, "Insufficient stock for this movement")
+    org_id = _org_for_clinic(store, clinic_id)
+    movement_id, now = uuid.uuid4().hex, _now()
+    with store.transaction() as connection:
+        store._execute(_q(store, "UPDATE dental_inventory_items SET quantity_on_hand=?,updated_at=? WHERE id=? AND clinic_id=?"), (new,now,item_id,clinic_id), connection=connection)
+        store._execute(_q(store, "INSERT INTO dental_inventory_movements(id,organisation_id,clinic_id,item_id,movement_type,quantity_delta,reference_type,reference_id,note,actor_type,actor_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"),
+            (movement_id,org_id,clinic_id,item_id,body.movement_type,delta,body.reference_type,body.reference_id,body.note,actor["actor_type"],actor["actor_id"],now), connection=connection)
+    return {"id":movement_id,"item_id":item_id,"quantity_delta":delta,"quantity_on_hand":new,"low_stock":new<=float(item[0]["quantity_on_hand"])}
+
+
+@router.get("/lab-orders")
+async def list_lab_orders(actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "lab.read")
+    return get_dental_store()._execute(_q(get_dental_store(), "SELECT * FROM dental_lab_orders WHERE clinic_id=? ORDER BY created_at DESC LIMIT 500"), (str(actor["clinic_id"]),))
+
+
+@router.post("/lab-orders", status_code=201)
+async def create_lab_order(body: LabOrderIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "lab.write")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    if not store.get_patient(body.patient_id, clinic_id):
+        raise HTTPException(404, "Patient not found in this clinic")
+    item = {"id":uuid.uuid4().hex,"organisation_id":org_id,"clinic_id":clinic_id,"patient_id":body.patient_id,"lab_name":body.lab_name,"work_type":body.work_type,"shade":body.shade,"status":"requested","sent_at":None,"due_at":body.due_at,"received_at":None,"cost_paise":body.cost_paise,"notes":body.notes,"created_by":actor["actor_id"],"created_at":_now(),"updated_at":_now()}
+    store._execute(_q(store, "INSERT INTO dental_lab_orders(id,organisation_id,clinic_id,patient_id,lab_name,work_type,shade,status,sent_at,due_at,received_at,cost_paise,notes,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"), tuple(item[k] for k in ("id","organisation_id","clinic_id","patient_id","lab_name","work_type","shade","status","sent_at","due_at","received_at","cost_paise","notes","created_by","created_at","updated_at")))
+    return item
+
+
+@router.patch("/lab-orders/{order_id}")
+async def update_lab_order(order_id: str, body: LabStatusIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "lab.write")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    rows = store._execute(_q(store, "SELECT id,status FROM dental_lab_orders WHERE id=? AND clinic_id=?"), (order_id,clinic_id))
+    if not rows:
+        raise HTTPException(404, "Lab order not found")
+    now = int(time.time())
+    if body.status == "received" and rows[0]["status"] not in {"ready","sent","in_progress"}:
+        raise HTTPException(409, "A lab order must be in progress or ready before receipt")
+    fields = {"status":body.status,"updated_at":_now()}
+    if body.notes is not None:
+        fields["notes"] = body.notes
+    if body.status == "sent":
+        fields["sent_at"] = now
+    if body.status == "received":
+        fields["received_at"] = now
+    assignments = ",".join(f"{key}=?" for key in fields)
+    store._execute(_q(store, f"UPDATE dental_lab_orders SET {assignments} WHERE id=? AND clinic_id=?"), tuple(fields.values())+(order_id,clinic_id))
+    return {"id":order_id,**fields}
+
+
+@router.get("/storage")
+async def storage_usage(actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "patients.read")
+    store = get_dental_store()
+    org_id = _org_for_clinic(store, str(actor["clinic_id"]))
+    rows = store._execute(_q(store, "SELECT used_bytes,quota_bytes FROM dental_storage_usage WHERE organisation_id=?"), (org_id,))
+    used, quota = (int(rows[0]["used_bytes"]),int(rows[0]["quota_bytes"])) if rows else (0,5*1024*1024*1024)
+    return {"used_bytes":used,"quota_bytes":quota,"remaining_bytes":max(0,quota-used),"usage_percent":round(used/quota*100,2) if quota else 0,"quota_gb":round(quota/(1024**3),2)}
