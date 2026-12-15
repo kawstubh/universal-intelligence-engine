@@ -213,8 +213,8 @@ async def staff_login(body: StaffLoginIn):
 @router.get("/staff")
 async def list_staff(actor: Annotated[dict, Depends(require_professional_actor)]):
     _require_permission(actor, "staff.read")
-    if not _doctor(actor) and actor.get("role") not in {"manager"}:
-        raise HTTPException(403, "Only the doctor or clinic manager can view staff")
+    if (_doctor(actor) and actor.get("role") not in {"owner", "admin"}) or (not _doctor(actor) and actor.get("role") != "manager"):
+        raise HTTPException(403, "Only an organisation owner, administrator or clinic manager can view staff")
     store = get_dental_store()
     clinic_id = str(actor["clinic_id"])
     org_id = _org_for_clinic(store, clinic_id)
@@ -229,8 +229,8 @@ async def list_staff(actor: Annotated[dict, Depends(require_professional_actor)]
 
 @router.post("/staff", status_code=201)
 async def create_staff(body: StaffCreateIn, actor: Annotated[dict, Depends(require_professional_actor)]):
-    if not _doctor(actor):
-        raise HTTPException(403, "Only the clinic doctor can create staff accounts")
+    if not _doctor(actor) or actor.get("role") not in {"owner", "admin"}:
+        raise HTTPException(403, "Only an organisation owner or administrator can create staff accounts")
     store = get_dental_store()
     clinic_id = str(actor["clinic_id"])
     org_id = _org_for_clinic(store, clinic_id)
