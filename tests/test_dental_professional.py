@@ -74,3 +74,12 @@ def test_professional_migration_creates_core_tables_and_default_plan(tmp_path, m
             "included_storage_bytes": 5 * 1024 * 1024 * 1024,
         }
     ]
+    import json
+
+    features = store._execute(
+        "SELECT features_json FROM dental_professional_plans WHERE id='professional'"
+    )[0]["features_json"]
+    enabled_features = json.loads(features)
+    assert enabled_features["staff_management"] is True
+    assert enabled_features["secure_storage"] is True
+    assert enabled_features["uie_doctor_only"] is True
