@@ -83,3 +83,20 @@ def test_professional_migration_creates_core_tables_and_default_plan(tmp_path, m
     assert enabled_features["staff_management"] is True
     assert enabled_features["secure_storage"] is True
     assert enabled_features["uie_doctor_only"] is True
+
+
+
+def test_purchase_order_receipt_rejects_non_positive_quantities():
+    from pydantic import ValidationError
+
+    with __import__("pytest").raises(ValidationError):
+        dental_professional.PurchaseOrderReceiptIn(
+            items=[{"inventory_item_id": "item-1", "quantity": 0}]
+        )
+
+
+def test_purchase_order_receipt_requires_at_least_one_line():
+    from pydantic import ValidationError
+
+    with __import__("pytest").raises(ValidationError):
+        dental_professional.PurchaseOrderReceiptIn(items=[])
