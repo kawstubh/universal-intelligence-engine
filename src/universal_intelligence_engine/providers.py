@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .contracts import Evidence, IntelligenceRequest, IntelligenceResponse
+from .dental_evidence import PubMedDentalEvidenceProvider
 from .web_knowledge import PublicWebKnowledgeStore
 from .reasoning.tool_reflexion import ToolReflexionEngine
 
@@ -79,6 +80,7 @@ class FreePublicKnowledgeProvider:
 
     def __init__(self, max_results: int = 8, web_knowledge: PublicWebKnowledgeStore | None = None, reflexion: ToolReflexionEngine | None = None):
         self.max_results = max(1, min(max_results, 12))
+        self.pubmed = PubMedDentalEvidenceProvider(max_results=min(self.max_results, 6))
         self.reflexion = reflexion or ToolReflexionEngine()
         self.web_knowledge = web_knowledge or PublicWebKnowledgeStore(
             os.getenv("UIE_WEB_KNOWLEDGE_PATH", ".data/web_knowledge.sqlite3"), reflexion=self.reflexion
@@ -94,6 +96,16 @@ class FreePublicKnowledgeProvider:
         evidence: list[Evidence] = self.web_knowledge.search(query, limit=self.max_results)
         if self._MEDICAL_TERMS.search(query):
             evidence.extend(self._search_europe_pmc(request, query))
+        if self.pubmed.is_dental_query(query):
+            try:
+                evidence.extend(self.pubmed.search(request))
+            except (RuntimeError, ValueError, TypeError):
+                pass  # Optional PubMed source; preserve other provider results.
+        for adapter in (self._search_exa, self._search_tavily, self._search_brave, self._search_perplexity, self._search_jina):
+            try:
+                evidence.extend(adapter(request, query))
+            except (RuntimeError, TypeError, ValueError):
+                continue
         evidence.extend(self._search_wikipedia(request, query))
         # Academic discovery is useful across every product domain, but only run
         # for explicit research intent so ordinary conversational queries are not
@@ -335,6 +347,131 @@ class FreePublicKnowledgeProvider:
                 if len(evidence) >= self.max_results:
                     return evidence
         return evidence
+
+
+    def _search_exa(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
+        key = os.getenv("EXA_API_KEY")
+        if not key: return []
+        data = _json_request("https://api.exa.ai/search", method="POST",
+            headers={"x-api-key": key},
+            payload={"query": query[:500], "type": "auto", "numResults": min(self.max_results, 6),
+                     "contents": {"highlights": {"maxCharacters": 1800}}}, timeout=15)
+        results = data.get("results", [])
+        output = []
+        for item in results[:self.max_results] if isinstance(results, list) else []:
+            if not isinstance(item, dict) or not item.get("url"): continue
+            content = " ".join(str(x) for x in (item.get("highlights") or []) if x) or str(item.get("text") or "")
+            output.append(Evidence(source="exa-web-search", title=str(item.get("title") or item["url"]),
+                retrieved_at=_utc_now(), published_at=item.get("publishedDate"), content=content[:5000],
+                url=str(item["url"]), language=request.language or "en", locale=request.locale,
+                confidence=0.76, metadata={"provider":"exa","score":item.get("score"),"author":item.get("author")}))
+        return output
+
+    def _search_tavily(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
+        key = os.getenv("TAVILY_API_KEY")
+        if not key: return []
+        data = _json_request("https://api.tavily.com/search", method="POST",
+            headers={"Authorization": f"Bearer {key}"},
+            payload={"query":query[:500],"topic":"general","search_depth":"basic",
+                     "max_results":min(self.max_results,6),"include_answer":False,"include_raw_content":False},
+            timeout=15)
+        results = data.get("results", [])
+        output = []
+        for item in results[:self.max_results] if isinstance(results, list) else []:
+            if not isinstance(item, dict) or not item.get("url"): continue
+            output.append(Evidence(source="tavily-web-search", title=str(item.get("title") or item["url"]),
+                retrieved_at=_utc_now(), published_at=item.get("published_date"), content=str(item.get("content") or "")[:5000],
+                url=str(item["url"]), language=request.language or "en", locale=request.locale,
+                confidence=float(item.get("score") or 0.68),
+                metadata={"provider":"tavily","score":item.get("score"),"published_date":item.get("published_date")}))
+        return output
+
+    def _search_brave(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
+        key = os.getenv("BRAVE_SEARCH_API_KEY")
+        if not key: return []
+        params = {"q":query[:500],"count":min(self.max_results,10),"country":"IN"}
+        if request.language and re.fullmatch(r"[a-z]{2}", request.language.lower()):
+            params["search_lang"] = request.language.lower()
+        data = _json_request("https://api.search.brave.com/res/v1/web/search?"+urlencode(params),
+            headers={"X-Subscription-Token":key}, timeout=15)
+        web = data.get("web", {})
+        results = web.get("results", []) if isinstance(web, dict) else []
+        output = []
+        for item in results[:self.max_results] if isinstance(results, list) else []:
+            if not isinstance(item, dict) or not item.get("url"): continue
+            output.append(Evidence(source="brave-web-search", title=str(item.get("title") or item["url"]),
+                retrieved_at=_utc_now(), published_at=item.get("page_age"), content=str(item.get("description") or "")[:5000],
+                url=str(item["url"]), language=request.language or "en", locale=request.locale,
+                confidence=0.74, metadata={"provider":"brave","page_age":item.get("page_age")}))
+        return output
+
+    def _search_perplexity(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
+        """Retrieve ranked live web evidence from Perplexity Search API."""
+        key = os.getenv("PERPLEXITY_API_KEY")
+        if not key:
+            return []
+        data = _json_request(
+            "https://api.perplexity.ai/search",
+            method="POST",
+            headers={"Authorization": f"Bearer {key}"},
+            payload={"query": query[:500], "max_results": min(self.max_results, 6)},
+            timeout=18,
+        )
+        results = data.get("results", [])
+        output: list[Evidence] = []
+        for item in results[:self.max_results] if isinstance(results, list) else []:
+            if not isinstance(item, dict) or not item.get("url"):
+                continue
+            url = str(item["url"])
+            output.append(Evidence(
+                source="perplexity-web-search",
+                title=str(item.get("title") or url),
+                retrieved_at=_utc_now(),
+                published_at=item.get("date") or item.get("published_date"),
+                content=str(item.get("snippet") or item.get("text") or item.get("content") or "")[:5000],
+                url=url,
+                language=request.language or "en",
+                locale=request.locale,
+                confidence=0.78,
+                metadata={"provider": "perplexity", "score": item.get("score"), "last_updated": item.get("last_updated")},
+            ))
+        return output
+
+    def _search_jina(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
+        """Search web pages through Jina Search; requires a Jina API key."""
+        key = os.getenv("JINA_API_KEY")
+        if not key:
+            return []
+        data = _json_request(
+            "https://s.jina.ai/search",
+            method="POST",
+            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+            payload={"q": query[:500], "num": min(self.max_results, 6)},
+            timeout=20,
+            max_bytes=3_000_000,
+        )
+        results = data.get("data", data.get("results", []))
+        output: list[Evidence] = []
+        for item in results[:self.max_results] if isinstance(results, list) else []:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("url") or item.get("link")
+            if not url:
+                continue
+            content = item.get("content") or item.get("description") or item.get("snippet") or ""
+            output.append(Evidence(
+                source="jina-web-search",
+                title=str(item.get("title") or url),
+                retrieved_at=_utc_now(),
+                published_at=item.get("published_at") or item.get("date"),
+                content=str(content)[:5000],
+                url=str(url),
+                language=request.language or "en",
+                locale=request.locale,
+                confidence=0.75,
+                metadata={"provider": "jina", "score": item.get("score"), "engine": "jina-search"},
+            ))
+        return output
 
     def _search_wikipedia(self, request: IntelligenceRequest, query: str) -> list[Evidence]:
         query = self.reflexion.prepare_query("wikipedia", query)
