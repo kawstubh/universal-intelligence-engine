@@ -4,7 +4,7 @@ from universal_intelligence_engine import dental_professional
 
 
 def test_professional_staff_roles_are_least_privilege():
-    for role, permissions in dental_professional.ROLE_PERMISSIONS.items():
+    for permissions in dental_professional.ROLE_PERMISSIONS.values():
         assert "*" not in permissions
         assert "uie.run" not in permissions
         assert "clinical.write" not in permissions
