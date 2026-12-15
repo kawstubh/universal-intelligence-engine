@@ -335,11 +335,11 @@ def upgrade() -> None:
     now = "2026-12-15T00:00:00+00:00"
     op.get_bind().execute(
         sa.text(
-            "INSERT INTO dental_professional_plans "
-            "(id,name,included_doctors,included_staff,included_storage_bytes,included_branches,features_json,active,created_at) "
-            "VALUES ('professional','Oralyn Professional',1,6,5368709120,1,"
-            "'{"staff_management":true,"attendance":true,"internal_chat":true,"inventory":true,"procurement":true,"laboratory":true,"quotations":true,"expenses":true,"consent_forms":true,"prescriptions":true,"whatsapp":true,"sms":true,"analytics":true,"priority_support":true,"secure_storage":true,"uie_doctor_only":true}',true,:created_at) "
-            "ON CONFLICT (id) DO NOTHING"
+            """INSERT INTO dental_professional_plans
+            (id,name,included_doctors,included_staff,included_storage_bytes,included_branches,features_json,active,created_at)
+            VALUES ('professional','Oralyn Professional',1,6,5368709120,1,
+            '{"staff_management":true,"attendance":true,"internal_chat":true,"inventory":true,"procurement":true,"laboratory":true,"quotations":true,"expenses":true,"consent_forms":true,"prescriptions":true,"whatsapp":true,"sms":true,"analytics":true,"priority_support":true,"secure_storage":true,"uie_doctor_only":true}',true,:created_at)
+            ON CONFLICT (id) DO NOTHING"""
         ),
         {"created_at": now},
     )
