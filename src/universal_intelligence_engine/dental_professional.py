@@ -763,3 +763,83 @@ async def professional_subscription(actor: Annotated[dict, Depends(require_profe
         "storage_used_bytes":used_bytes,"storage_quota_bytes":quota_bytes,
         "storage_remaining_bytes":max(0,quota_bytes-used_bytes)
     }
+
+
+class SupportCaseIn(BaseModel):
+    subject: str = Field(min_length=3, max_length=200)
+    description: str = Field(min_length=10, max_length=8000)
+    priority: str = Field(default="normal", pattern=r"^(normal|high|urgent)$")
+
+
+class OutboxMessageIn(BaseModel):
+    channel: str = Field(pattern=r"^(whatsapp|sms)$")
+    recipient: str = Field(min_length=7, max_length=320)
+    template_key: str = Field(min_length=1, max_length=120)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    scheduled_at: int | None = None
+
+
+@router.post("/support-cases", status_code=201)
+async def create_support_case(body: SupportCaseIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    if not _doctor(actor):
+        raise HTTPException(403, "Priority support cases can only be opened by the clinic doctor")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    case_id, now = uuid.uuid4().hex, _now()
+    store._execute(_q(store, "INSERT INTO dental_priority_support_cases(id,organisation_id,clinic_id,created_by_doctor_id,subject,description,priority,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'open',?,?)"), (case_id,org_id,clinic_id,actor["actor_id"],body.subject.strip(),body.description.strip(),body.priority,now,now))
+    return {"id":case_id,"subject":body.subject,"priority":body.priority,"status":"open","created_at":now}
+
+
+@router.get("/support-cases")
+async def list_support_cases(actor: Annotated[dict, Depends(require_professional_actor)]):
+    if not _doctor(actor):
+        raise HTTPException(403, "Priority support history is doctor-only")
+    store = get_dental_store()
+    return store._execute(_q(store, "SELECT id,subject,priority,status,created_at,updated_at FROM dental_priority_support_cases WHERE organisation_id=? ORDER BY created_at DESC LIMIT 100"), (_org_for_clinic(store,str(actor["clinic_id"])),))
+
+
+@router.post("/messages/outbox", status_code=202)
+async def enqueue_patient_message(body: OutboxMessageIn, actor: Annotated[dict, Depends(require_professional_actor)]):
+    _require_permission(actor, "appointments.write")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    org_id = _org_for_clinic(store, clinic_id)
+    message_id, now = uuid.uuid4().hex, _now()
+    store._execute(_q(store, "INSERT INTO dental_message_outbox(id,organisation_id,clinic_id,channel,recipient,template_key,payload_json,status,provider_message_id,attempts,last_error,scheduled_at,sent_at,created_at) VALUES (?,?,?,?,?,?,?,'queued',NULL,0,NULL,?,NULL,?)"),
+        (message_id,org_id,clinic_id,body.channel,body.recipient.strip(),body.template_key,json.dumps(body.payload),body.scheduled_at,int(time.time()),now))
+    return {"id":message_id,"channel":body.channel,"status":"queued","scheduled_at":body.scheduled_at}
+
+
+@router.get("/analytics/overview")
+async def professional_analytics(actor: Annotated[dict, Depends(require_professional_actor)], since: str | None = None):
+    _require_permission(actor, "reports.read" if not _doctor(actor) else "reports.finance")
+    store = get_dental_store()
+    clinic_id = str(actor["clinic_id"])
+    predicate = " AND created_at>=?" if since else ""
+    params = (clinic_id,since) if since else (clinic_id,)
+    invoice_rows = store._execute(_q(store,
+        "SELECT COUNT(*) AS invoice_count,COALESCE(SUM(total_paise),0) AS invoiced_paise,"
+        "COALESCE(SUM(paid_paise),0) AS collected_paise,"
+        "COALESCE(SUM(total_paise-paid_paise),0) AS outstanding_paise "
+        "FROM dental_invoices WHERE clinic_id=? AND status<>'void'"+predicate), params)
+    appointment_predicate = " AND created_at>=?" if since else ""
+    appointment_rows = store._execute(_q(store,
+        "SELECT COUNT(*) AS appointment_count,"
+        "SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS completed_count,"
+        "SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END) AS cancelled_count "
+        "FROM dental_appointments WHERE clinic_id=?"+appointment_predicate), params)
+    treatment_rows = store._execute(_q(store,
+        "SELECT treatment_type,COUNT(*) AS appointment_count FROM dental_appointments "
+        "WHERE clinic_id=?"+appointment_predicate+" GROUP BY treatment_type ORDER BY appointment_count DESC LIMIT 20"), params)
+    expense_predicate = " AND created_at>=?" if since else ""
+    expense_rows = store._execute(_q(store,
+        "SELECT COALESCE(SUM(amount_paise+tax_paise),0) AS expenses_paise FROM dental_expenses WHERE clinic_id=?"+expense_predicate), params)
+    return {
+        "clinic_id":clinic_id,
+        "period_start":since,
+        "invoices":{"count":int(invoice_rows[0]["invoice_count"] or 0),"invoiced_paise":int(invoice_rows[0]["invoiced_paise"] or 0),"collected_paise":int(invoice_rows[0]["collected_paise"] or 0),"outstanding_paise":int(invoice_rows[0]["outstanding_paise"] or 0)},
+        "appointments":{"count":int(appointment_rows[0]["appointment_count"] or 0),"completed":int(appointment_rows[0]["completed_count"] or 0),"cancelled":int(appointment_rows[0]["cancelled_count"] or 0)},
+        "expenses_paise":int(expense_rows[0]["expenses_paise"] or 0),
+        "treatment_mix":treatment_rows
+    }
