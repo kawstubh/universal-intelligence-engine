@@ -337,7 +337,7 @@ async def get_membership(doctor: Annotated[dict, Depends(require_doctor)]):
             "master": True,
             "entitlement": entitlement,
         }
-    entitlement = get_clinic_entitlement(clinic_id)
+    membership_entitlement = get_clinic_entitlement(clinic_id)
     store = get_dental_store()
     rows = store._execute(
         "SELECT * FROM dental_memberships WHERE clinic_id=%s ORDER BY created_at DESC LIMIT 1"
@@ -348,7 +348,7 @@ async def get_membership(doctor: Annotated[dict, Depends(require_doctor)]):
     return {
         "clinic_id": clinic_id,
         "membership": rows[0] if rows else None,
-        "entitlement": entitlement,
+        "entitlement": membership_entitlement,
         "master": False,
     }
 

@@ -271,7 +271,7 @@ async def assistant_login(body: AssistantLoginIn, request: Request):
         and bool(assistant["clinic_active"])
         and verify_password(body.password, str(assistant["password_hash"]))
     )
-    if not valid:
+    if not assistant or not valid:
         raise HTTPException(
             401,
             detail={"code": "INVALID_CREDENTIALS", "message": "Email or password is incorrect"},

@@ -52,6 +52,7 @@ def build_service() -> IntelligenceService:
         or os.getenv("REASONING_PROVIDER")
         or ("sarvam" if os.getenv("SARVAM_API_KEY") else "openai" if os.getenv("OPENAI_API_KEY") else "native")
     ).strip().lower()
+    reasoning: Any
     if selected_provider == "sarvam":
         reasoning = SarvamTokenFactoryReasoningProvider()
     elif selected_provider in {"openai", "gemini", "groq"}:

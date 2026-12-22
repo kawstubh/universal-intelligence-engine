@@ -359,15 +359,15 @@ def handle_webhook(raw_body: bytes, signature: str) -> dict:
     elif event_name in {"subscription.cancelled", "subscription.canceled"}:
         if clinic_id and plan_id:
             current = _membership(clinic_id)
-            period_end = current.get("current_period_end") if current else None
+            cancelled_period_end = str(current.get("current_period_end")) if current and current.get("current_period_end") else None
             _set_membership(
-                clinic_id, plan_id, "cancelled", period_end=period_end
+                clinic_id, plan_id, "cancelled", period_end=cancelled_period_end
             )
             set_clinic_entitlement_status(
                 clinic_id,
                 "cancelled",
                 plan_id=plan_id,
-                period_end=int(period_end) if period_end else None,
+                period_end=int(cancelled_period_end) if cancelled_period_end else None,
                 source_order_id=str(order_id or ""),
             )
     elif event_name in {
@@ -392,15 +392,15 @@ def handle_webhook(raw_body: bytes, signature: str) -> dict:
     elif event_name == "subscription.paused":
         if clinic_id and plan_id:
             current = _membership(clinic_id)
-            period_end = current.get("current_period_end") if current else None
+            paused_period_end = str(current.get("current_period_end")) if current and current.get("current_period_end") else None
             _set_membership(
-                clinic_id, plan_id, "paused", period_end=period_end
+                clinic_id, plan_id, "paused", period_end=paused_period_end
             )
             set_clinic_entitlement_status(
                 clinic_id,
                 "paused",
                 plan_id=plan_id,
-                period_end=int(period_end) if period_end else None,
+                period_end=int(paused_period_end) if paused_period_end else None,
                 source_order_id=str(order_id or ""),
             )
     elif (

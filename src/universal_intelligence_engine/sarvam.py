@@ -26,8 +26,8 @@ class SarvamTokenFactoryReasoningProvider:
         self.api_key = api_key or os.getenv("SARVAM_API_KEY")
         self.model = model or os.getenv("SARVAM_MODEL", "sarvam-105b")
         self.base_url = (base_url or os.getenv(
-            "SARVAM_BASE_URL", "https://api.sarvam.ai/v2"
-        )).rstrip("/")
+            "SARVAM_BASE_URL"
+        ) or "https://api.sarvam.ai/v2").rstrip("/")
         # Sarvam-105B reasoning tokens count against max_tokens. 512 can be consumed
         # before any user-visible answer is generated. 4096 is the documented
         # Starter-tier completion budget.

@@ -51,7 +51,7 @@ def ensure_clinic_entitlement(clinic_id: str, *, connection=None) -> dict:
     master_clinic_id = os.getenv("DENTAL_MASTER_CLINIC_ID", "").strip()
 
     if master_clinic_id and clinic_id == master_clinic_id:
-        now = str(int(time.time()))
+        now_text = str(int(time.time()))
         if current:
             if current["entitlement_type"] != "founding_free":
                 update_sql = (
@@ -59,14 +59,14 @@ def ensure_clinic_entitlement(clinic_id: str, *, connection=None) -> dict:
                     if _is_postgres(store)
                     else "UPDATE dental_clinic_entitlements SET entitlement_type=?,status=?,plan_id=?,trial_started_at=NULL,trial_ends_at=NULL,current_period_end=NULL,source_order_id=NULL,updated_at=? WHERE clinic_id=?"
                 )
-                store._execute(update_sql, ("founding_free", "lifetime_free", "founding", now, clinic_id), connection=connection)
+                store._execute(update_sql, ("founding_free", "lifetime_free", "founding", now_text, clinic_id), connection=connection)
         else:
             insert_sql = (
                 "INSERT INTO dental_clinic_entitlements(id,clinic_id,entitlement_type,status,plan_id,trial_started_at,trial_ends_at,current_period_end,source_order_id,created_at,updated_at) VALUES (%s,%s,%s,%s,%s,NULL,NULL,NULL,NULL,%s,%s) ON CONFLICT (clinic_id) DO NOTHING"
                 if _is_postgres(store)
                 else "INSERT INTO dental_clinic_entitlements(id,clinic_id,entitlement_type,status,plan_id,trial_started_at,trial_ends_at,current_period_end,source_order_id,created_at,updated_at) VALUES (?,?,?,?,?,NULL,NULL,NULL,NULL,?,?) ON CONFLICT(clinic_id) DO NOTHING"
             )
-            store._execute(insert_sql, (str(uuid.uuid4()), clinic_id, "founding_free", "lifetime_free", "founding", now, now), connection=connection)
+            store._execute(insert_sql, (str(uuid.uuid4()), clinic_id, "founding_free", "lifetime_free", "founding", now_text, now_text), connection=connection)
         return get_clinic_entitlement(clinic_id, connection=connection) or {}
 
     if current:

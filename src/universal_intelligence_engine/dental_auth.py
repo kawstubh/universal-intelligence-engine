@@ -382,10 +382,8 @@ async def require_doctor(
 async def switch_doctor_workspace(
     authorization: str | None,
     clinic_id: str,
-    current_user: dict | None = None,
+    current_user: dict,
 ) -> dict:
-    if current_user is None:
-        current_user = await require_doctor(authorization)
     store = get_dental_store()
     workspaces = store.workspaces_for_doctor(current_user["id"])
     target = next(
