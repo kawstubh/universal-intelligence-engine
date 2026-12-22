@@ -8,23 +8,22 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import os
 import secrets
 import time
 import uuid
-from collections import defaultdict, deque
 
 from fastapi import Header, HTTPException, Request
 
+from .dental_entitlements import ensure_clinic_entitlement, get_clinic_entitlement
+from .dental_rate_limit import enforce_shared_rate_limit
 from .dental_store import get_dental_store
 
 SESSION_TTL = 60 * 60 * 24 * 30
 _SCRYPT_N = 2**14
 _SCRYPT_R = 8
 _SCRYPT_P = 1
-_LOGIN_ATTEMPTS: dict[str, deque[float]] = defaultdict(deque)
-
-
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
@@ -153,24 +152,35 @@ def _bootstrap_admin() -> None:
         )
 
 
+def _login_client_ip(request: Request) -> str:
+    """Return Render's Cloudflare-validated client IP for per-client login limits.
+
+    Render routes public web-service traffic through Cloudflare, which supplies
+    CF-Connecting-IP. Validate the value before using it; fall back to the
+    connection peer when the header is absent or malformed.
+    """
+    forwarded = str(request.headers.get("cf-connecting-ip") or "").strip()
+    if forwarded:
+        try:
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            pass
+    return str(request.client.host if request.client else "unknown")
+
+
 def _check_login_rate_limit(ip: str) -> None:
-    now = time.monotonic()
-    attempts = _LOGIN_ATTEMPTS[ip]
-    while attempts and now - attempts[0] > 300:
-        attempts.popleft()
-    if len(attempts) >= 10:
-        raise HTTPException(
-            429,
-            detail={
-                "code": "LOGIN_RATE_LIMITED",
-                "message": "Too many login attempts; try again in five minutes",
-            },
-        )
-    attempts.append(now)
+    enforce_shared_rate_limit(
+        get_dental_store(),
+        scope="doctor_login",
+        client_identity=ip,
+        max_attempts=10,
+        window_seconds=300,
+        rate_limited_code="LOGIN_RATE_LIMITED",
+    )
 
 
 async def login_password(email: str, password: str, request: Request) -> dict:
-    _check_login_rate_limit(request.client.host if request.client else "unknown")
+    _check_login_rate_limit(_login_client_ip(request))
     _bootstrap_admin()
     normalized_email = email.strip().lower()
     store = get_dental_store()
@@ -235,7 +245,9 @@ async def logout_doctor(authorization: str | None) -> None:
             get_dental_store().revoke_session(_hash(token))
 
 
-async def require_doctor(authorization: str | None = Header(default=None)) -> dict:
+async def require_doctor(
+    request: Request, authorization: str | None = Header(default=None)
+) -> dict:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(
             401,
@@ -257,6 +269,34 @@ async def require_doctor(authorization: str | None = Header(default=None)) -> di
         or int(float(row["expires_at"])) < int(time.time())
         or row.get("revoked")
     ):
+        # A valid Clinic Assistant session is deliberately not a Doctor session.
+        assistant_rows = store._execute(
+            "SELECT s.expires_at,s.revoked,a.active,c.active AS clinic_active "
+            "FROM dental_assistant_sessions s "
+            "JOIN dental_clinic_assistants a ON a.id=s.assistant_id AND a.clinic_id=s.clinic_id "
+            "JOIN dental_clinics c ON c.id=s.clinic_id WHERE s.token_hash=%s"
+            if store.database_url
+            else "SELECT s.expires_at,s.revoked,a.active,c.active AS clinic_active "
+            "FROM dental_assistant_sessions s "
+            "JOIN dental_clinic_assistants a ON a.id=s.assistant_id AND a.clinic_id=s.clinic_id "
+            "JOIN dental_clinics c ON c.id=s.clinic_id WHERE s.token_hash=?",
+            (_hash(token),),
+        )
+        if assistant_rows:
+            assistant_session = assistant_rows[0]
+            if (
+                not assistant_session["revoked"]
+                and assistant_session["active"]
+                and assistant_session["clinic_active"]
+                and int(assistant_session["expires_at"]) >= int(time.time())
+            ):
+                raise HTTPException(
+                    403,
+                    detail={
+                        "code": "DOCTOR_ROLE_REQUIRED",
+                        "message": "Clinic Assistant access cannot be used for Doctor operations",
+                    },
+                )
         raise HTTPException(
             401,
             detail={
@@ -306,6 +346,30 @@ async def require_doctor(authorization: str | None = Header(default=None)) -> di
             403,
             detail={"code": "DOCTOR_ROLE_REQUIRED", "message": "Doctor role required"},
         )
+
+    # Existing legacy workspaces without an entitlement row remain untouched.
+    # Newly provisioned workspaces always receive a trial row in the same
+    # transaction as clinic creation. The founding clinic is initialized here
+    # from the protected server-side clinic ID, never from a request field.
+    master_clinic_id = os.getenv("DENTAL_MASTER_CLINIC_ID", "").strip()
+    entitlement = get_clinic_entitlement(clinic_id)
+    if not entitlement and master_clinic_id and clinic_id == master_clinic_id:
+        entitlement = ensure_clinic_entitlement(clinic_id)
+    billing_paths = {
+        "/v1/dental/billing/membership",
+        "/v1/dental/billing/order",
+    }
+    if entitlement and entitlement.get("status") not in {
+        "trialing", "active", "lifetime_free"
+    } and request.url.path not in billing_paths:
+        raise HTTPException(
+            402,
+            detail={
+                "code": "CLINIC_SUBSCRIPTION_REQUIRED",
+                "message": "The clinic demo has ended. Choose a subscription to restore full access.",
+                "entitlement": entitlement,
+            },
+        )
     return {
         "id": user_id,
         "user_id": user_id,
@@ -318,10 +382,8 @@ async def require_doctor(authorization: str | None = Header(default=None)) -> di
 async def switch_doctor_workspace(
     authorization: str | None,
     clinic_id: str,
-    current_user: dict | None = None,
+    current_user: dict,
 ) -> dict:
-    if current_user is None:
-        current_user = await require_doctor(authorization)
     store = get_dental_store()
     workspaces = store.workspaces_for_doctor(current_user["id"])
     target = next(
@@ -362,3 +424,29 @@ async def switch_doctor_workspace(
         },
         "workspaces": workspaces,
     }
+
+
+
+async def require_master_admin(
+    request: Request, authorization: str | None = Header(default=None)
+) -> dict:
+    """Require a separately configured platform-admin identity; fail closed."""
+    actor = await require_doctor(request, authorization)
+    expected_email = os.getenv("ORALYN_MASTER_ADMIN_EMAIL", "").strip().lower()
+    if not expected_email:
+        raise HTTPException(
+            503,
+            detail={
+                "code": "MASTER_ADMIN_NOT_CONFIGURED",
+                "message": "Oralyn Master Admin access is not configured.",
+            },
+        )
+    if str(actor.get("email") or "").strip().lower() != expected_email:
+        raise HTTPException(
+            403,
+            detail={
+                "code": "MASTER_ADMIN_REQUIRED",
+                "message": "Oralyn Master Admin access is required.",
+            },
+        )
+    return actor
