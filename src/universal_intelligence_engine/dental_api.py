@@ -17,9 +17,9 @@ from .dental_auth import (
     require_doctor,
     switch_doctor_workspace,
 )
-from .dental_checkout import create_standard_order, verify_standard_payment
 from .dental_billing import handle_webhook as handle_membership_webhook
 from .dental_billing import plans as membership_plans
+from .dental_checkout import create_standard_order, verify_standard_payment
 from .dental_store import get_dental_store
 from .scano_adapter import get_scano_adapter
 from .whatsapp_adapter import get_whatsapp_adapter
