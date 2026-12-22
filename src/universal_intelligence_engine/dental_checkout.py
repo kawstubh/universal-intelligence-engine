@@ -78,7 +78,7 @@ def verify_standard_payment(clinic_id: str, order_id: str, payment_id: str, sign
 
     expected = hmac.new(
         key_secret.encode("utf-8"),
-        f"{order_id}|{payment_id}".encode("utf-8"),
+        f"{order_id}|{payment_id}".encode(),
         hashlib.sha256,
     ).hexdigest()
     if not hmac.compare_digest(expected, signature):
