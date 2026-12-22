@@ -420,4 +420,4 @@ def test_postgres_migrations_backfill_workspaces_without_touching_clinical_rows(
             schema_engine.dispose()
         with base_engine.begin() as connection:
             connection.execute(sa.text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
-        base_engine.dispose()\n
+        base_engine.dispose()

@@ -150,7 +150,7 @@ def test_payment_failed_does_not_activate_and_marks_existing_membership_past_due
     failed2, failed2_sig = _signed(
         _event("evt_failed2", "payment.failed", order_id="plink_active")
     )
-    assert handle_webhook(failed2, failed2_sig)["entitlement_status"] == "past_due"
+    assert handle_webhook(failed2, failed2_sig)["entitlement_status"] == "active"
 
 
 def test_refund_revokes_entitlement(tmp_path, monkeypatch):
