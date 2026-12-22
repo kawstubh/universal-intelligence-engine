@@ -17,7 +17,7 @@ from .dental_auth import (
     require_doctor,
     switch_doctor_workspace,
 )
-from .dental_billing import create_order as create_membership_order_impl
+from .dental_checkout import create_standard_order, verify_standard_payment
 from .dental_billing import handle_webhook as handle_membership_webhook
 from .dental_billing import plans as membership_plans
 from .dental_store import get_dental_store
@@ -141,6 +141,12 @@ class MembershipOrderIn(BaseModel):
     plan_id: str = Field(min_length=3, max_length=40)
 
 
+class MembershipPaymentVerifyIn(BaseModel):
+    razorpay_order_id: str = Field(min_length=1, max_length=128)
+    razorpay_payment_id: str = Field(min_length=1, max_length=128)
+    razorpay_signature: str = Field(min_length=1, max_length=256)
+
+
 @router.get("/billing/plans")
 async def get_membership_plans():
     return {"plans": membership_plans()}
@@ -181,8 +187,24 @@ async def create_membership_order(
     clinic_id = doctor.get("clinic_id")
     if not clinic_id:
         raise HTTPException(400, "Clinic context is required")
-    return await create_membership_order_impl(
+    return await create_standard_order(
         clinic_id, body.plan_id, doctor.get("id", "")
+    )
+
+
+@router.post("/billing/verify")
+async def verify_membership_payment(
+    body: MembershipPaymentVerifyIn,
+    doctor: Annotated[dict, Depends(require_doctor)],
+):
+    clinic_id = doctor.get("clinic_id")
+    if not clinic_id:
+        raise HTTPException(400, "Clinic context is required")
+    return verify_standard_payment(
+        clinic_id,
+        body.razorpay_order_id,
+        body.razorpay_payment_id,
+        body.razorpay_signature,
     )
 
 
