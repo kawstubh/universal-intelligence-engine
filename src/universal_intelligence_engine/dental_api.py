@@ -27,6 +27,7 @@ from .dental_auth import (
     require_master_admin,
     switch_doctor_workspace,
 )
+from .dental_billing import cancel_at_period_end as cancel_membership_at_period_end
 from .dental_billing import create_order as create_membership_order_impl
 from .dental_billing import handle_webhook as handle_membership_webhook
 from .dental_billing import plans as membership_plans
@@ -316,6 +317,32 @@ class MembershipOrderIn(BaseModel):
     plan_id: str = Field(min_length=3, max_length=40)
 
 
+class MembershipPlanAdminIn(BaseModel):
+    id: str = Field(min_length=3, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    name: str = Field(min_length=2, max_length=120)
+    amount_inr: int = Field(gt=0, le=10000000)
+    duration_days: int = Field(gt=0, le=3650)
+    features: list[str] = Field(default_factory=list, max_length=30)
+    active: bool = True
+
+
+class MembershipPlanUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    amount_inr: int | None = Field(default=None, gt=0, le=10000000)
+    duration_days: int | None = Field(default=None, gt=0, le=3650)
+    features: list[str] | None = Field(default=None, max_length=30)
+    active: bool | None = None
+
+
+class ComplimentaryMembershipIn(BaseModel):
+    plan_id: str = Field(min_length=1, max_length=80)
+    duration_days: int = Field(gt=0, le=3650)
+
+
+class MembershipStatusAdminIn(BaseModel):
+    status: Literal["past_due", "cancelled", "expired", "paused", "refunded"]
+
+
 @router.get("/billing/plans")
 async def get_membership_plans():
     return {"plans": membership_plans()}
@@ -357,6 +384,11 @@ async def get_membership(doctor: Annotated[dict, Depends(require_doctor)]):
 async def create_membership_order(
     body: MembershipOrderIn, doctor: Annotated[dict, Depends(require_doctor)]
 ):
+    if doctor.get("role") not in {"owner", "admin"}:
+        raise HTTPException(
+            403,
+            detail={"code": "CLINIC_BILLING_ADMIN_REQUIRED", "message": "Only a clinic owner or administrator can purchase or renew membership."},
+        )
     clinic_id = doctor.get("clinic_id")
     if not clinic_id:
         raise HTTPException(400, "Clinic context is required")
@@ -370,6 +402,127 @@ async def membership_webhook(
     request: Request, x_razorpay_signature: str = Header(default="")
 ):
     return handle_membership_webhook(await request.body(), x_razorpay_signature)
+
+
+@router.get("/master-admin/billing/plans")
+async def admin_membership_plans(admin: Annotated[dict, Depends(require_master_admin)]):
+    return {"plans": membership_plans(include_inactive=True)}
+
+
+@router.post("/master-admin/billing/plans", status_code=201)
+async def create_admin_membership_plan(
+    body: MembershipPlanAdminIn,
+    admin: Annotated[dict, Depends(require_master_admin)],
+):
+    store = get_dental_store()
+    now = str(int(time.time()))
+    features = json.dumps([str(item).strip()[:160] for item in body.features if str(item).strip()])
+    try:
+        store._execute(
+            "INSERT INTO dental_membership_plans(id,name,amount_inr,duration_days,features_json,active,created_at,updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)"
+            if store.database_url
+            else "INSERT INTO dental_membership_plans(id,name,amount_inr,duration_days,features_json,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            (body.id, body.name.strip(), body.amount_inr, body.duration_days, features, body.active, now, now),
+        )
+    except Exception as exc:
+        raise HTTPException(409, "Membership plan ID already exists or the plan catalog is unavailable") from exc
+    store.audit(admin.get("id"), "membership_plan.created", "membership_plan", body.id)
+    return {"plan": next((item for item in membership_plans() if item["id"] == body.id), None)}
+
+
+@router.patch("/master-admin/billing/plans/{plan_id}")
+async def update_admin_membership_plan(
+    plan_id: str,
+    body: MembershipPlanUpdateIn,
+    admin: Annotated[dict, Depends(require_master_admin)],
+):
+    store = get_dental_store()
+    current = store._execute(
+        "SELECT * FROM dental_membership_plans WHERE id=%s" if store.database_url else "SELECT * FROM dental_membership_plans WHERE id=?",
+        (plan_id,),
+    )
+    if not current:
+        raise HTTPException(404, "Membership plan not found")
+    fields = body.model_dump(exclude_unset=True)
+    if not fields:
+        return {"ok": True, "plan_id": plan_id}
+    values = {
+        "name": fields.get("name", current[0]["name"]),
+        "amount_inr": fields.get("amount_inr", current[0]["amount_inr"]),
+        "duration_days": fields.get("duration_days", current[0]["duration_days"]),
+        "features_json": json.dumps(fields["features"]) if "features" in fields else current[0]["features_json"],
+        "active": fields.get("active", current[0]["active"]),
+        "updated_at": str(int(time.time())),
+    }
+    store._execute(
+        "UPDATE dental_membership_plans SET name=%s,amount_inr=%s,duration_days=%s,features_json=%s,active=%s,updated_at=%s WHERE id=%s"
+        if store.database_url
+        else "UPDATE dental_membership_plans SET name=?,amount_inr=?,duration_days=?,features_json=?,active=?,updated_at=? WHERE id=?",
+        (values["name"], values["amount_inr"], values["duration_days"], values["features_json"], values["active"], values["updated_at"], plan_id),
+    )
+    store.audit(admin.get("id"), "membership_plan.updated", "membership_plan", plan_id)
+    return {"ok": True, "plan_id": plan_id}
+
+
+@router.post("/master-admin/billing/clinics/{clinic_id}/complimentary")
+async def grant_complimentary_membership(
+    clinic_id: str,
+    body: ComplimentaryMembershipIn,
+    admin: Annotated[dict, Depends(require_master_admin)],
+):
+    store = get_dental_store()
+    clinic = store._execute(
+        "SELECT id FROM dental_clinics WHERE id=%s" if store.database_url else "SELECT id FROM dental_clinics WHERE id=?",
+        (clinic_id,),
+    )
+    if not clinic:
+        raise HTTPException(404, "Clinic not found")
+    # A complimentary term is a manually granted, time-limited entitlement.
+    now = int(time.time())
+    period_end = now + body.duration_days * 86400
+    ensure_clinic_entitlement(clinic_id)
+    store._execute(
+        "UPDATE dental_clinic_entitlements SET entitlement_type=%s,status=%s,plan_id=%s,current_period_end=%s,source_order_id=NULL,updated_at=%s WHERE clinic_id=%s"
+        if store.database_url
+        else "UPDATE dental_clinic_entitlements SET entitlement_type=?,status=?,plan_id=?,current_period_end=?,source_order_id=NULL,updated_at=? WHERE clinic_id=?",
+        ("manual", "active", body.plan_id, period_end, str(now), clinic_id),
+    )
+    store.audit(admin.get("id"), "membership.complimentary_granted", "clinic", clinic_id)
+    return {"clinic_id": clinic_id, "status": "active", "plan_id": body.plan_id, "current_period_end": period_end}
+
+
+@router.post("/billing/membership/cancel")
+async def cancel_clinic_membership(doctor: Annotated[dict, Depends(require_doctor)]):
+    if doctor.get("role") not in {"owner", "admin"}:
+        raise HTTPException(403, detail={"code": "CLINIC_BILLING_ADMIN_REQUIRED", "message": "Only a clinic owner or administrator can cancel membership."})
+    clinic_id = doctor.get("clinic_id")
+    if not clinic_id:
+        raise HTTPException(400, "Clinic context is required")
+    membership = cancel_membership_at_period_end(str(clinic_id))
+    return {
+        "clinic_id": clinic_id,
+        "membership": membership,
+        "access_until": membership.get("current_period_end"),
+        "message": "Membership renewal is cancelled. Clinic access remains available until the paid period ends.",
+    }
+
+
+@router.post("/master-admin/billing/clinics/{clinic_id}/status")
+async def update_admin_membership_status(
+    clinic_id: str,
+    body: MembershipStatusAdminIn,
+    admin: Annotated[dict, Depends(require_master_admin)],
+):
+    from .dental_entitlements import set_clinic_entitlement_status
+    store = get_dental_store()
+    if body.status == "cancelled":
+        result = cancel_membership_at_period_end(clinic_id)
+        entitlement = get_clinic_entitlement(clinic_id)
+    else:
+        entitlement = set_clinic_entitlement_status(clinic_id, body.status)
+        result = None
+    store.audit(admin.get("id"), "membership.status_changed", "clinic", clinic_id)
+    return {"clinic_id": clinic_id, "membership": result, "entitlement": entitlement}
 
 
 @router.post("/auth/password/login")

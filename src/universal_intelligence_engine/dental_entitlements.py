@@ -28,18 +28,26 @@ def get_clinic_entitlement(clinic_id: str, *, connection=None) -> dict | None:
     if not rows:
         return None
     item = rows[0]
-    if (
+    now = int(time.time())
+    trial_expired = (
         item["entitlement_type"] == "trial"
         and item["status"] == "trialing"
         and item.get("trial_ends_at") is not None
-        and int(item["trial_ends_at"]) <= int(time.time())
-    ):
+        and int(item["trial_ends_at"]) <= now
+    )
+    paid_term_expired = (
+        item["entitlement_type"] in {"subscription", "manual"}
+        and item["status"] == "active"
+        and item.get("current_period_end") is not None
+        and int(item["current_period_end"]) <= now
+    )
+    if trial_expired or paid_term_expired:
         update_sql = (
-            "UPDATE dental_clinic_entitlements SET status=%s,updated_at=%s WHERE clinic_id=%s AND status='trialing'"
+            "UPDATE dental_clinic_entitlements SET status=%s,updated_at=%s WHERE clinic_id=%s AND status=%s"
             if _is_postgres(store)
-            else "UPDATE dental_clinic_entitlements SET status=?,updated_at=? WHERE clinic_id=? AND status='trialing'"
+            else "UPDATE dental_clinic_entitlements SET status=?,updated_at=? WHERE clinic_id=? AND status=?"
         )
-        store._execute(update_sql, ("expired", str(int(time.time())), clinic_id), connection=connection)
+        store._execute(update_sql, ("expired", str(now), clinic_id, item["status"]), connection=connection)
         item["status"] = "expired"
     return item
 
@@ -96,8 +104,8 @@ def activate_paid_entitlement(
     clinic_id: str, plan_id: str, order_id: str, *, period_end: int | None = None
 ) -> dict:
     store = get_dental_store()
-    if plan_id not in {"clinic", "enterprise"}:
-        raise HTTPException(400, "Unsupported subscription plan")
+    if not str(plan_id or "").strip() or len(str(plan_id)) > 80:
+        raise HTTPException(400, "Invalid subscription plan")
     current = ensure_clinic_entitlement(clinic_id)
     if current.get("entitlement_type") == "founding_free":
         return current
