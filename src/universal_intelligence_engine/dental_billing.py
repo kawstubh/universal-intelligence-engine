@@ -67,10 +67,10 @@ def plans(*, include_inactive: bool = False) -> list[dict]:
                 if store.database_url
                 else "SELECT * FROM dental_membership_plans WHERE active=1 ORDER BY amount_inr,duration_days"
             )
-    except Exception:  # noqa: BLE001 - older databases fall back until migration is applied
-        rows = []
-    if not rows:
+    except Exception:  # noqa: BLE001 - pre-catalog database fallback until migration is applied
         return _builtin_plans()
+    if not rows:
+        return []
     result = []
     for row in rows:
         try:
@@ -391,15 +391,18 @@ def handle_webhook(raw_body: bytes, signature: str) -> dict:
         current_plan_id = str((current or {}).get("plan_id") or "").strip()
         if current and current.get("status") == "active" and current_plan_id:
             period_end = current.get("current_period_end")
-            _set_membership(
-                clinic_id, current_plan_id, "past_due", period_end=period_end
-            )
-            set_clinic_entitlement_status(
-                clinic_id,
-                "past_due",
-                plan_id=current_plan_id,
-                period_end=int(period_end) if period_end else None,
-            )
+            # A failed new renewal/upgrade must not revoke an already-paid term.
+            # The current entitlement expires naturally at its stored period end.
+            if not period_end or int(period_end) <= int(time.time()):
+                _set_membership(
+                    clinic_id, current_plan_id, "past_due", period_end=period_end
+                )
+                set_clinic_entitlement_status(
+                    clinic_id,
+                    "past_due",
+                    plan_id=current_plan_id,
+                    period_end=int(period_end) if period_end else None,
+                )
     elif event_name in {"refund.created", "refund.processed", "payment.refunded"}:
         _update_order(order_id, "refunded", payment_id)
         if clinic_id and plan_id:

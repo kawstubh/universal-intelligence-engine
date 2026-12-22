@@ -142,3 +142,45 @@ def test_cancel_at_period_end_preserves_existing_access(billing_store, monkeypat
     assert cancelled["current_period_end"] == str(now + 1000)
     assert dental_entitlements.get_clinic_entitlement("clinic-membership")["status"] == "active"
 
+
+
+def test_disabling_all_catalog_plans_does_not_reenable_builtins(billing_store):
+    billing_store._execute("UPDATE dental_membership_plans SET active=0")
+    assert dental_billing.plans() == []
+    with pytest.raises(HTTPException) as exc:
+        dental_billing._plan("clinic")
+    assert exc.value.status_code == 404
+
+
+def test_failed_renewal_does_not_revoke_current_paid_term(billing_store, monkeypatch):
+    now = 2_300_000_000
+    monkeypatch.setattr(dental_billing.time, "time", lambda: now)
+    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", "test-webhook-secret")
+    billing_store._execute(
+        "INSERT INTO dental_membership_orders(id,clinic_id,plan_id,razorpay_order_id,amount_inr,status,created_at,duration_days,plan_name) VALUES (?,?,?,?,?,?,?,?,?)",
+        ("order-failed-renewal", "clinic-membership", "clinic", "plink_failed", 4999, "created", str(now), 30, "Clinic Monthly"),
+    )
+    billing_store._execute(
+        "INSERT INTO dental_memberships(id,clinic_id,plan_id,status,started_at,current_period_end,cancelled_at,updated_at,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        ("membership-existing", "clinic-membership", "clinic", "active", str(now - 1000), str(now + 5000), None, str(now), str(now)),
+    )
+    dental_entitlements.activate_paid_entitlement(
+        "clinic-membership", "clinic", "plink_existing", period_end=now + 5000
+    )
+    event = {
+        "id": "evt_failed_renewal",
+        "event": "payment_link.failed",
+        "payload": {
+            "payment_link": {
+                "entity": {
+                    "id": "plink_failed",
+                    "notes": {"clinic_id": "clinic-membership", "plan_id": "clinic"},
+                }
+            },
+            "payment": {"entity": {"id": "pay_failed", "amount": 499900, "currency": "INR"}},
+        },
+    }
+    raw = json.dumps(event, separators=(",", ":")).encode()
+    signature = hmac.new(b"test-webhook-secret", raw, hashlib.sha256).hexdigest()
+    dental_billing.handle_webhook(raw, signature)
+    assert dental_entitlements.get_clinic_entitlement("clinic-membership")["status"] == "active"
