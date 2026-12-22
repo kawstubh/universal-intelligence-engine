@@ -45,7 +45,7 @@ def test_postgres_migrations_backfill_workspaces_without_touching_clinical_rows(
         monkeypatch.delenv("DENTAL_SQLITE_PATH", raising=False)
         config = Config(str(ROOT / "alembic.ini"))
         assert ScriptDirectory.from_config(config).get_heads() == [
-            "0018_owner_activation_tokens"
+            "0019_membership_plan_catalog"
         ]
         command.upgrade(config, "0005_password_auth")
 
@@ -420,4 +420,4 @@ def test_postgres_migrations_backfill_workspaces_without_touching_clinical_rows(
             schema_engine.dispose()
         with base_engine.begin() as connection:
             connection.execute(sa.text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
-        base_engine.dispose()
+        base_engine.dispose()\n
