@@ -142,9 +142,9 @@ class MembershipOrderIn(BaseModel):
 
 
 class MembershipPaymentVerifyIn(BaseModel):
-    razorpay_order_id: str = Field(min_length=1, max_length=128)
-    razorpay_payment_id: str = Field(min_length=1, max_length=128)
-    razorpay_signature: str = Field(min_length=1, max_length=256)
+    razorpay_order_id: str | None = Field(default=None, max_length=128)
+    razorpay_payment_id: str | None = Field(default=None, max_length=128)
+    razorpay_signature: str | None = Field(default=None, max_length=256)
 
 
 @router.get("/billing/plans")
@@ -198,6 +198,8 @@ async def verify_membership_payment(
     doctor: Annotated[dict, Depends(require_doctor)],
 ):
     clinic_id = doctor.get("clinic_id")
+    if not all((body.razorpay_order_id, body.razorpay_payment_id, body.razorpay_signature)):
+        raise HTTPException(400, "All Razorpay payment verification fields are required")
     if not clinic_id:
         raise HTTPException(400, "Clinic context is required")
     return verify_standard_payment(
