@@ -1,4 +1,4 @@
-﻿"""Add workspace context to new Dental audit events."""
+"""Add workspace context to new Dental audit events."""
 
 from __future__ import annotations
 

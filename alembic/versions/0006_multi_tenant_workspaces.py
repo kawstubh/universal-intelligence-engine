@@ -1,4 +1,4 @@
-﻿"""Add organisation/workspace registry and backfill legacy doctor memberships."""
+"""Add organisation/workspace registry and backfill legacy doctor memberships."""
 
 from __future__ import annotations
 
