@@ -358,6 +358,9 @@ async def require_doctor(
     billing_paths = {
         "/v1/dental/billing/membership",
         "/v1/dental/billing/order",
+        # A clinic whose trial has expired must still be able to verify the
+        # payment it just initiated; entitlement activates only after webhook.
+        "/v1/dental/billing/verify",
     }
     if entitlement and entitlement.get("status") not in {
         "trialing", "active", "lifetime_free"
