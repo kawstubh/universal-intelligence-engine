@@ -359,7 +359,7 @@ async def get_membership(doctor: Annotated[dict, Depends(require_doctor)]):
     clinic_id = doctor.get("clinic_id", "dr-pranali")
     master = clinic_id == os.getenv("DENTAL_MASTER_CLINIC_ID", "").strip()
     if master:
-        entitlement = ensure_clinic_entitlement(clinic_id)
+        master_entitlement = ensure_clinic_entitlement(clinic_id)
         return {
             "clinic_id": clinic_id,
             "plan_id": "founding",
@@ -368,7 +368,7 @@ async def get_membership(doctor: Annotated[dict, Depends(require_doctor)]):
             "price_inr": 0,
             "period": "forever",
             "master": True,
-            "entitlement": entitlement,
+            "entitlement": master_entitlement,
         }
     entitlement = get_clinic_entitlement(clinic_id)
     store = get_dental_store()
@@ -1865,6 +1865,10 @@ async def run_dental_intelligence(
         "language": body.language,
         "locale": body.locale,
         "context": safe_context,
+        # Clinical requests must never enter UIE's general learning or lesson memory.
+        # The authenticated Doctor workflow may use clinical context for this response
+        # only; no patient-specific content is retained by shared-engine memory.
+        "persist_memory": False,
         "constraints": {
             "require_sources": True,
             "human_approval_required": True,

@@ -52,6 +52,7 @@ def build_service() -> IntelligenceService:
         or os.getenv("REASONING_PROVIDER")
         or ("sarvam" if os.getenv("SARVAM_API_KEY") else "openai" if os.getenv("OPENAI_API_KEY") else "native")
     ).strip().lower()
+    reasoning: Any = None
     if selected_provider == "sarvam":
         reasoning = SarvamTokenFactoryReasoningProvider()
     elif selected_provider in {"openai", "gemini", "groq"}:
@@ -140,8 +141,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "X-Requested-With"],
     expose_headers=[
         "Cache-Control",
         "Pragma",

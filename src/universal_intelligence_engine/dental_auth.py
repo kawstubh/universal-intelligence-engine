@@ -388,7 +388,13 @@ async def switch_doctor_workspace(
     current_user: dict | None = None,
 ) -> dict:
     if current_user is None:
-        current_user = await require_doctor(authorization)
+        raise HTTPException(
+            401,
+            detail={
+                "code": "AUTH_REQUIRED",
+                "message": "An authenticated Doctor workspace is required",
+            },
+        )
     store = get_dental_store()
     workspaces = store.workspaces_for_doctor(current_user["id"])
     target = next(

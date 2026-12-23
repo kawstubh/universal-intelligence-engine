@@ -15,7 +15,7 @@ import os
 import re
 import uuid
 from pathlib import PurePosixPath
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -123,8 +123,8 @@ def _storage_config(*, require_lifecycle: bool = True) -> dict:
 
 def _get_s3_client(config: dict):
     try:
-        import boto3
-        from botocore.config import Config
+        import boto3  # type: ignore[import-untyped]
+        from botocore.config import Config  # type: ignore[import-untyped]
     except ImportError as exc:
         raise HTTPException(
             503,
@@ -515,7 +515,7 @@ def complete_document_upload(
             document_id, actor["clinic_id"], actor["id"], final_object_key
         )
     except HTTPException as exc:
-        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        detail: dict[str, Any] = exc.detail if isinstance(exc.detail, dict) else {}
         if detail.get("code") in RETRYABLE_DOCUMENT_SCAN_CODES:
             # Keep the quarantine object and allow retry after scanner/audit recovery.
             _release_document_upload_claim_safely(store, document_id, actor)

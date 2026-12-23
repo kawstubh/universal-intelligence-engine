@@ -265,13 +265,12 @@ async def assistant_login(body: AssistantLoginIn, request: Request):
         (body.email,),
     )
     assistant = rows[0] if rows else None
-    valid = bool(
-        assistant
-        and bool(assistant["active"])
-        and bool(assistant["clinic_active"])
-        and verify_password(body.password, str(assistant["password_hash"]))
-    )
-    if not valid:
+    if (
+        assistant is None
+        or not bool(assistant["active"])
+        or not bool(assistant["clinic_active"])
+        or not verify_password(body.password, str(assistant["password_hash"]))
+    ):
         raise HTTPException(
             401,
             detail={"code": "INVALID_CREDENTIALS", "message": "Email or password is incorrect"},

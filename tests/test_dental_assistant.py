@@ -478,6 +478,27 @@ def test_assistant_cannot_reuse_a_revoked_session_after_logout(assistant_api):
     assert denied.status_code == 401
 
 
+def test_assistant_session_persists_across_store_reopen_and_expiry_is_enforced(assistant_api, monkeypatch):
+    context = assistant_api
+    client = context["client"]
+    headers = _assistant_headers(context)
+
+    # Re-open the same SQLite database to prove the session is stored server-side,
+    # not only held by the in-process store object.
+    reopened_store = DentalStore()
+    monkeypatch.setattr(dental_store, "_store", reopened_store)
+    still_authenticated = client.get("/v1/dental/assistant/me", headers=headers)
+    assert still_authenticated.status_code == 200
+    assert still_authenticated.json()["user"]["role"] == "assistant"
+
+    reopened_store._execute(
+        "UPDATE dental_assistant_sessions SET expires_at=? WHERE assistant_id=?",
+        (0, context["assistant_id"]),
+    )
+    expired = client.get("/v1/dental/assistant/me", headers=headers)
+    assert expired.status_code == 401
+
+
 def test_assistant_cannot_read_private_care_documents_messages_or_owner_billing(assistant_api):
     context = assistant_api
     client = context["client"]
