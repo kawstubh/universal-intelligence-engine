@@ -359,7 +359,7 @@ async def get_membership(doctor: Annotated[dict, Depends(require_doctor)]):
     clinic_id = doctor.get("clinic_id", "dr-pranali")
     master = clinic_id == os.getenv("DENTAL_MASTER_CLINIC_ID", "").strip()
     if master:
-        entitlement = ensure_clinic_entitlement(clinic_id)
+        master_entitlement = ensure_clinic_entitlement(clinic_id)
         return {
             "clinic_id": clinic_id,
             "plan_id": "founding",
