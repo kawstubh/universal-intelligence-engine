@@ -74,7 +74,7 @@ def ensure_clinic_entitlement(clinic_id: str, *, connection=None) -> dict:
                 if _is_postgres(store)
                 else "INSERT INTO dental_clinic_entitlements(id,clinic_id,entitlement_type,status,plan_id,trial_started_at,trial_ends_at,current_period_end,source_order_id,created_at,updated_at) VALUES (?,?,?,?,?,NULL,NULL,NULL,NULL,?,?) ON CONFLICT(clinic_id) DO NOTHING"
             )
-            store._execute(insert_sql, (str(uuid.uuid4()), clinic_id, "founding_free", "lifetime_free", "founding", now, now), connection=connection)
+            store._execute(insert_sql, (str(uuid.uuid4()), clinic_id, "founding_free", "lifetime_free", "founding", now_text, now_text), connection=connection)
         return get_clinic_entitlement(clinic_id, connection=connection) or {}
 
     if current:
