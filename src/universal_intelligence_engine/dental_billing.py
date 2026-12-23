@@ -8,6 +8,7 @@ import json
 import os
 import time
 import uuid
+from typing import Any
 
 import httpx
 from fastapi import HTTPException
@@ -377,7 +378,7 @@ def handle_webhook(raw_body: bytes, signature: str) -> dict:
     if event_name in {"payment.captured", "order.paid", "payment_link.paid"} and not already_paid:
         _update_order(order_id, "paid", payment_id)
         current = _membership(clinic_id)
-        period_end = _period_end(
+        period_end: Any = _period_end(
             current.get("current_period_end") if current else None,
             int(order.get("duration_days") or plan_duration_days(plan_id)),
         )
