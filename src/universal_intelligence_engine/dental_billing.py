@@ -73,16 +73,19 @@ def plans(*, include_inactive: bool = False) -> list[dict]:
     if not rows:
         return []
     result = []
+    standard_terms = {30: "monthly", 90: "quarterly", 180: "half_yearly", 365: "annual"}
     for row in rows:
         try:
             features = json.loads(row.get("features_json") or "[]")
         except (TypeError, ValueError):
             features = []
+        duration_days = int(row["duration_days"])
+        period = standard_terms.get(duration_days, "custom")
         result.append({
             "id": row["id"], "name": row["name"], "price_inr": int(row["amount_inr"]),
-            "period": "custom", "duration_days": int(row["duration_days"]),
+            "period": period, "duration_days": duration_days,
             "features": features if isinstance(features, list) else [],
-            "active": bool(row["active"]), "custom": True,
+            "active": bool(row["active"]), "custom": period == "custom",
         })
     return result
 
