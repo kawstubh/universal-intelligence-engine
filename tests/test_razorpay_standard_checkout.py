@@ -1,11 +1,12 @@
 import hashlib
 import hmac
+import json
 import time
 
 import pytest
 from fastapi import HTTPException
 
-from universal_intelligence_engine import dental_api, dental_store
+from universal_intelligence_engine import dental_api, dental_billing, dental_store
 from universal_intelligence_engine.dental_checkout import verify_standard_payment
 from universal_intelligence_engine.dental_store import get_dental_store
 
@@ -71,3 +72,51 @@ def test_standard_checkout_rejects_missing_fields(tmp_path, monkeypatch):
     with pytest.raises(HTTPException) as error:
         verify_standard_payment("clinic-a", "order_test_123", "", "")
     assert error.value.status_code == 400
+
+
+
+def test_standard_checkout_capture_webhook_activates_exact_clinic_membership(tmp_path, monkeypatch):
+    store = setup_store(tmp_path, monkeypatch)
+    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", "test-webhook-secret")
+    event = {
+        "id": "evt_standard_checkout_capture",
+        "event": "payment.captured",
+        "payload": {
+            "payment": {
+                "entity": {
+                    "id": "pay_test_123",
+                    "order_id": "order_test_123",
+                    "amount": 499900,
+                    "currency": "INR",
+                }
+            }
+        },
+    }
+    raw_body = json.dumps(event, separators=(",", ":")).encode("utf-8")
+    webhook_signature = hmac.new(
+        b"test-webhook-secret", raw_body, hashlib.sha256
+    ).hexdigest()
+
+    result = dental_billing.handle_webhook(raw_body, webhook_signature)
+
+    assert result["ok"] is True
+    assert result["entitlement_status"] == "active"
+    order = store._execute(
+        "SELECT status,razorpay_payment_id FROM dental_membership_orders WHERE razorpay_order_id=?",
+        ("order_test_123",),
+    )[0]
+    assert order["status"] == "paid"
+    assert order["razorpay_payment_id"] == "pay_test_123"
+    membership = store._execute(
+        "SELECT clinic_id,plan_id,status FROM dental_memberships WHERE clinic_id=?",
+        ("clinic-a",),
+    )[0]
+    assert membership["plan_id"] == "clinic"
+    assert membership["status"] == "active"
+    entitlement = store._execute(
+        "SELECT clinic_id,entitlement_type,status,source_order_id FROM dental_clinic_entitlements WHERE clinic_id=?",
+        ("clinic-a",),
+    )[0]
+    assert entitlement["entitlement_type"] == "subscription"
+    assert entitlement["status"] == "active"
+    assert entitlement["source_order_id"] == "order_test_123"
