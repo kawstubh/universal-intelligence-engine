@@ -31,6 +31,7 @@ from .dental_billing import cancel_at_period_end as cancel_membership_at_period_
 from .dental_billing import create_order as create_membership_order_impl
 from .dental_billing import handle_webhook as handle_membership_webhook
 from .dental_billing import plans as membership_plans
+from .dental_checkout import create_standard_order, verify_standard_payment
 from .dental_entitlements import ensure_clinic_entitlement, get_clinic_entitlement
 from .dental_rate_limit import enforce_shared_rate_limit
 from .dental_store import get_dental_store
@@ -317,6 +318,12 @@ class MembershipOrderIn(BaseModel):
     plan_id: str = Field(min_length=3, max_length=40)
 
 
+class MembershipPaymentVerifyIn(BaseModel):
+    razorpay_order_id: str = Field(min_length=1, max_length=128)
+    razorpay_payment_id: str = Field(min_length=1, max_length=128)
+    razorpay_signature: str = Field(min_length=1, max_length=256)
+
+
 class MembershipPlanAdminIn(BaseModel):
     id: str = Field(min_length=3, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
     name: str = Field(min_length=2, max_length=120)
@@ -392,8 +399,29 @@ async def create_membership_order(
     clinic_id = doctor.get("clinic_id")
     if not clinic_id:
         raise HTTPException(400, "Clinic context is required")
-    return await create_membership_order_impl(
+    return await create_standard_order(
         clinic_id, body.plan_id, doctor.get("id", "")
+    )
+
+
+@router.post("/billing/verify")
+async def verify_membership_payment(
+    body: MembershipPaymentVerifyIn,
+    doctor: Annotated[dict, Depends(require_doctor)],
+):
+    if doctor.get("role") not in {"owner", "admin"}:
+        raise HTTPException(
+            403,
+            detail={"code": "CLINIC_BILLING_ADMIN_REQUIRED", "message": "Only a clinic owner or administrator can verify membership payment."},
+        )
+    clinic_id = doctor.get("clinic_id")
+    if not clinic_id:
+        raise HTTPException(400, "Clinic context is required")
+    return verify_standard_payment(
+        clinic_id,
+        body.razorpay_order_id,
+        body.razorpay_payment_id,
+        body.razorpay_signature,
     )
 
 
