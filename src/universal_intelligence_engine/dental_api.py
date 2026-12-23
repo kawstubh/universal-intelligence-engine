@@ -198,8 +198,12 @@ async def verify_membership_payment(
     doctor: Annotated[dict, Depends(require_doctor)],
 ):
     clinic_id = doctor.get("clinic_id")
-    if not all((body.razorpay_order_id, body.razorpay_payment_id, body.razorpay_signature)):
-        raise HTTPException(400, "All Razorpay payment verification fields are required")
+    if body.razorpay_order_id is None:
+        raise HTTPException(400, "Razorpay order ID is required")
+    if body.razorpay_payment_id is None:
+        raise HTTPException(400, "Razorpay payment ID is required")
+    if body.razorpay_signature is None:
+        raise HTTPException(400, "Razorpay signature is required")
     if not clinic_id:
         raise HTTPException(400, "Clinic context is required")
     return verify_standard_payment(
