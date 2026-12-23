@@ -43,12 +43,18 @@ def test_catalog_contains_monthly_quarterly_half_yearly_and_annual_terms(billing
 
     assert clinic["clinic"]["duration_days"] == 30
     assert clinic["clinic"]["price_inr"] == 4999
+    assert clinic["clinic"]["period"] == "monthly"
+    assert clinic["clinic"]["custom"] is False
     assert clinic["clinic-quarterly"]["duration_days"] == 90
     assert clinic["clinic-quarterly"]["price_inr"] == 14997
+    assert clinic["clinic-quarterly"]["period"] == "quarterly"
     assert clinic["clinic-half_yearly"]["duration_days"] == 180
     assert clinic["clinic-half_yearly"]["price_inr"] == 29994
+    assert clinic["clinic-half_yearly"]["period"] == "half_yearly"
     assert clinic["clinic-annual"]["duration_days"] == 365
     assert clinic["clinic-annual"]["price_inr"] == 59988
+    assert clinic["clinic-annual"]["period"] == "annual"
+    assert all(item["custom"] is False for item in clinic.values())
 
 
 def test_renewal_extends_from_existing_expiry_not_from_payment_date(monkeypatch):
