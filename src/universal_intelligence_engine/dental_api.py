@@ -368,7 +368,7 @@ async def get_membership(doctor: Annotated[dict, Depends(require_doctor)]):
             "price_inr": 0,
             "period": "forever",
             "master": True,
-            "entitlement": entitlement,
+            "entitlement": master_entitlement,
         }
     entitlement = get_clinic_entitlement(clinic_id)
     store = get_dental_store()
