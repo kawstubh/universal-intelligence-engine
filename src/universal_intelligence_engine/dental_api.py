@@ -28,7 +28,6 @@ from .dental_auth import (
     switch_doctor_workspace,
 )
 from .dental_billing import cancel_at_period_end as cancel_membership_at_period_end
-from .dental_billing import create_order as create_membership_order_impl
 from .dental_billing import handle_webhook as handle_membership_webhook
 from .dental_billing import plans as membership_plans
 from .dental_checkout import create_standard_order, verify_standard_payment
