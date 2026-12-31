@@ -9,6 +9,7 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import httpx
 import os
 import secrets
 import time
@@ -461,3 +462,69 @@ async def require_master_admin(
             },
         )
     return actor
+
+
+async def login_google(id_token: str, request: Request) -> dict:
+    """Verify a Google ID token, then issue an Oralyn workspace-scoped session."""
+    _check_login_rate_limit(_login_client_ip(request))
+    client_id = os.getenv("ORALYN_GOOGLE_CLIENT_ID", "").strip()
+    if not client_id:
+        raise HTTPException(
+            503,
+            detail={"code": "GOOGLE_AUTH_NOT_CONFIGURED", "message": "Google sign-in is not configured for this Oralyn environment."},
+        )
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response = await client.get(
+                "https://oauth2.googleapis.com/tokeninfo",
+                params={"id_token": id_token},
+            )
+            response.raise_for_status()
+            claims = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(
+            401,
+            detail={"code": "GOOGLE_TOKEN_INVALID", "message": "Google sign-in could not be verified. Please try again."},
+        ) from None
+
+    if claims.get("aud") != client_id or claims.get("email_verified") not in (True, "true"):
+        raise HTTPException(
+            401,
+            detail={"code": "GOOGLE_TOKEN_INVALID", "message": "Google account verification failed."},
+        )
+    email = str(claims.get("email") or "").strip().lower()
+    if not email:
+        raise HTTPException(401, detail={"code": "GOOGLE_EMAIL_MISSING", "message": "Google did not provide a verified email address."})
+
+    store = get_dental_store()
+    doctor = store.doctor_by_email(email)
+    if not doctor or not doctor.get("active", True):
+        raise HTTPException(
+            403,
+            detail={"code": "ORALYN_ACCOUNT_NOT_PROVISIONED", "message": "This Google account is not linked to an active Oralyn clinic account. Ask your clinic administrator to add it."},
+        )
+    workspaces = store.workspaces_for_doctor(str(doctor["id"]))
+    if not workspaces:
+        raise HTTPException(
+            403,
+            detail={"code": "NO_ACTIVE_WORKSPACE", "message": "This account has no active clinic workspace membership."},
+        )
+    default_workspace = next(
+        (workspace for workspace in workspaces if str(workspace["id"]) == str(doctor.get("clinic_id") or "")),
+        workspaces[0],
+    )
+    clinic_id = str(default_workspace["id"])
+    role = str(default_workspace["role"])
+    token = secrets.token_urlsafe(48)
+    store.create_session(
+        f"{doctor['id']}|{clinic_id}|{role}",
+        _hash(token),
+        int(time.time()) + SESSION_TTL,
+    )
+    return {
+        "access_token": token,
+        "token_type": "Bearer",
+        "expires_in": SESSION_TTL,
+        "user": {"id": doctor["id"], "email": doctor["email"], "role": role, "clinic_id": clinic_id},
+        "workspaces": workspaces,
+    }
