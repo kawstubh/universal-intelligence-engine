@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 from .dental_auth import (
     hash_password,
     login_password,
+    login_google,
     logout_doctor,
     require_doctor,
     require_master_admin,
@@ -80,6 +81,10 @@ def _public_booking_hmac(value: str, purpose: str) -> str:
 class DoctorPasswordLoginIn(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=256)
+
+
+class DoctorGoogleLoginIn(BaseModel):
+    id_token: str = Field(min_length=100, max_length=10000)
 
 
 
@@ -555,6 +560,11 @@ async def update_admin_membership_status(
 @router.post("/auth/password/login")
 async def doctor_password_login(body: DoctorPasswordLoginIn, request: Request):
     return await login_password(body.email, body.password, request)
+
+
+@router.post("/auth/google/login")
+async def doctor_google_login(body: DoctorGoogleLoginIn, request: Request):
+    return await login_google(body.id_token, request)
 
 
 
